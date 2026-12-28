@@ -1,0 +1,12 @@
+{
+  "host": "127.0.0.1",
+  "port": 8760,
+  "tailscale": false,
+  "pi_bin": "",
+  "data_dir": "data",
+  "default_project_dir": "",
+  "model": "",
+  "provider": "",
+  "openai_base_url": "",
+  "openai_api_key": ""
+}

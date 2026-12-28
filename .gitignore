@@ -1,0 +1,28 @@
+# Local configuration and secrets
+config.json
+
+# Runtime data
+data/
+sessions/
+projects.json
+thread-titles.json
+routines.json
+*.log
+*.pid
+
+# Session backups created by Remember & Compact
+backups/
+_backups/
+**/_backups/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+
+# OS
+.DS_Store
+Thumbs.db
