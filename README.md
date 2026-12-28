@@ -1,2 +1,82 @@
 # PiBot
-A slim agent for local LMs - but a lot of features..
+
+PiBot is a small, local web UI for the [Pi coding agent](https://github.com/earendil-works/pi). It runs on macOS and Linux, uses only the Python 3 standard library, and talks to Pi on your machine.
+
+## Features
+
+- **Projects:** add a local folder, switch between projects, rename them, or remove them from the list without deleting files.
+- **Threads:** create, open, rename, resume, and delete Pi sessions per project. The chat shows streaming activity, a large response area, context usage, and a compaction badge.
+- **Remember & Compact:** ask Pi to update the project's `AGENTS.md`, then compact long tool output in the thread file.
+- **Scheduled routines:** daily or weekly jobs per project, with pause/resume, **Run now**, and delete confirmation. Routines are **read-only by default**. Enable **Allow writes** only when a routine must change files.
+- **Controls:** manual Stop (jobs are not given an automatic timeout), a write-permission toggle, an optional completion chime, and **Restart PiBot** (disabled while Pi is running).
+- **Mobile-friendly layout** with independent scrolling on small screens.
+
+## Prerequisites
+
+- Python 3.9 or newer
+- The Pi coding agent CLI (`pi`) on your `PATH`
+- A model Pi can already use, or an optional model/provider in PiBot's config
+
+PiBot does not install Pi, start model servers, or require a specific local runtime. Configure Pi itself, or point PiBot at a model Pi already knows. Optional OpenAI-compatible local endpoints such as Ollama, LM Studio, oMLX, or Strata work if Pi is configured to use them.
+
+## Quick start
+
+```sh
+git clone <this-repository>
+cd PiBot
+cp config.example.json config.json
+python3 server.py
+```
+
+Open [http://127.0.0.1:8760/](http://127.0.0.1:8760/). Add a project with **+ Project**, then create a thread or send a prompt.
+
+Useful flags:
+
+```sh
+python3 server.py --host 127.0.0.1 --port 8760 --config config.json
+python3 server.py --open
+```
+
+`restart.sh` restarts the server. The UI button **Restart PiBot** calls that script.
+
+## Configuration
+
+Copy `config.example.json` to `config.json`. CLI flags override the file.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | `127.0.0.1` | Bind address |
+| `port` | `8760` | HTTP port |
+| `tailscale` | `false` | Also bind the local Tailscale IPv4 address when one is found |
+| `pi_bin` | empty | Path to `pi`. Empty means auto-detect `pi` on `PATH` |
+| `data_dir` | `data` | Sessions, project list, thread titles, and routines |
+| `default_project_dir` | empty | Optional folder added as the first project on startup |
+| `model` | empty | Optional Pi model ID. Empty uses Pi's own configured model |
+| `provider` | empty | Optional Pi provider, used with `model` |
+| `openai_base_url` | empty | Optional OpenAI-compatible base URL exported to the Pi process |
+| `openai_api_key` | empty | Optional API key exported to the Pi process |
+
+Leave `model` empty unless you want PiBot to pass `--model` / `--provider` to Pi.
+
+## Security
+
+PiBot is a local control panel for an agent that can read your files and, when writes are allowed, change them and run commands.
+
+- The server binds to `127.0.0.1` by default. Do not expose it on a public interface.
+- POST endpoints check `Host`, `Origin`, and `Content-Type` to reduce cross-site request risk.
+- For remote use, prefer an SSH tunnel (`ssh -L 8760:127.0.0.1:8760 user@host`) or Tailscale with `"tailscale": true`. Treat Tailscale access as trusted-device access, not as a public website.
+- Interactive jobs start in read-only mode until you enable **Allow writes**.
+- Routines are read-only unless you explicitly enable **Allow writes** on that routine. Unattended write access can change or delete files in the project while you are away. Enable it only for routines you trust.
+- `config.json` may contain an API key. It is gitignored; do not commit it.
+
+Runtime files live under `data/` by default and are gitignored.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

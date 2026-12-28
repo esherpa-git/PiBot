@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="PiBot">
+<link rel="apple-touch-icon" href="/pi-icon-180.png">
+<link rel="icon" type="image/png" href="/pi-icon-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>PiBot</title>
+<style>
+:root{--bg:#07100f;--panel:#0d1917;--panel2:#111f1c;--line:#20332e;--text:#eef8f3;--muted:#8ca59b;--green:#55f2ad;--cyan:#5cd9e8;--amber:#ffc766;--red:#ff7279}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:radial-gradient(circle at 18% -10%,#153a2e 0,transparent 34%),radial-gradient(circle at 95% 10%,#103038 0,transparent 28%),var(--bg);color:var(--text);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;display:flex;flex-direction:column;overflow:hidden}
+button,textarea,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border-radius:9px;padding:7px 12px;min-height:34px}
+button:disabled{opacity:.45;cursor:not-allowed}
+.secondary{background:#1c2e29;color:var(--text);border:1px solid #30483f}
+.primary{background:var(--green);color:#062015;border:0;font-weight:700}
+a{color:var(--cyan);text-decoration:none}
+.tag{color:var(--muted);font-size:12px}
+select,input[type=text],input[type=time],textarea{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:7px 10px}
+.top{display:flex;align-items:center;gap:16px;padding:8px 16px;border-bottom:1px solid var(--line);background:#0b1714cc;flex-wrap:wrap}
+.top h1{font-size:18px;margin:0 4px 0 0}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--muted);margin-right:6px}
+.dot.run{background:var(--green);box-shadow:0 0 8px var(--green)}
+#pi-status.ready{color:var(--green)}
+#pi-status.ready .dot{background:var(--green);box-shadow:0 0 8px var(--green)}
+#pi-status.run{color:var(--amber)}
+.sound-toggle{padding:4px 8px;font-size:15px;line-height:1;border-radius:8px;opacity:.85}
+.sound-toggle.off{opacity:.55}
+.top .right{margin-left:auto;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.pibot-restart-msg{font-size:12px;color:var(--muted)}
+.pibot-restart-msg:empty{display:none}
+.pibot-restart-msg.ok{color:var(--green)}
+.pibot-restart-msg.error{color:var(--red)}
+.side-toggle{display:none}
+.main{flex:1;display:flex;min-height:0}
+.side{width:280px;flex:0 0 280px;border-right:1px solid var(--line);background:#0b1714aa;display:flex;flex-direction:column;min-height:0;padding:12px;gap:10px}
+.side-head{display:flex;gap:8px;align-items:center}
+.side-head[hidden]{display:none}
+.side-head button{flex:1}
+.folders{display:flex;flex-direction:column;gap:3px;overflow:auto;flex:0 1 auto}
+.folders.dash{flex:1;min-height:0}
+.folder.card{border:1px solid #ffffff0d;background:#ffffff04;padding:9px 10px;margin-bottom:3px;border-radius:10px}
+.project-form{display:flex;flex-direction:column;gap:4px;border:1px solid var(--line);border-radius:10px;padding:8px}
+.project-form[hidden]{display:none}
+.project-form input,.project-form textarea{width:100%}
+.project-info{display:flex;flex-direction:column;gap:6px;border:1px solid #ffffff0d;border-radius:10px;padding:8px 10px;background:#ffffff04}
+.project-info[hidden]{display:none}
+.project-title{font-size:17px;font-weight:700;word-break:break-word}
+.project-path{font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);word-break:break-all}
+.folder{display:flex;justify-content:space-between;gap:6px;text-align:left;background:none;border:1px solid transparent;border-radius:8px;padding:5px 8px;min-height:30px;font-size:13px}
+.folder:hover{background:#ffffff08}
+.folder.on{background:linear-gradient(90deg,#55f2ad26,#5cd9e80d);border-color:#55f2ad44;color:var(--green)}
+.folder small{color:var(--muted)}
+.side h2{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin:4px 0 0;font-weight:600}
+.threads{flex:1;overflow:auto;display:flex;flex-direction:column;gap:4px;min-height:0}
+.threads[hidden]{display:none}
+.thread{border:1px solid #ffffff0b;border-radius:10px;padding:7px 9px;background:#ffffff04}
+.routine-plan{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.thread.current{background:linear-gradient(90deg,#55f2ad26,#5cd9e80d);box-shadow:inset 3px 0 0 var(--green)}
+.thread-title{display:block;width:100%;text-align:left;background:none;border:0;padding:0;min-height:0;font-size:13px;word-break:break-word}
+.thread.current .thread-title{color:var(--green);font-weight:700}
+.thread-meta{display:flex;justify-content:space-between;gap:6px;align-items:center;color:var(--muted);font-size:11px;margin-top:3px;flex-wrap:wrap}
+.thread-actions{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.thread-actions button{padding:4px 8px;min-height:28px;font-size:12px}
+.rename{display:flex;gap:6px;margin-top:6px}
+.rename input{flex:1;min-width:0;padding:4px 7px}
+.msg{color:var(--amber);font-size:12px}
+.msg:empty{display:none}
+.empty{color:var(--muted);font-size:12px;padding:4px 2px}
+.comp-badge{display:inline-flex;align-items:center;gap:2px;font-size:11px;color:var(--muted);border:1px solid #ffffff1a;border-radius:999px;padding:0 6px;white-space:nowrap}
+.pi-fill{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);white-space:nowrap}
+.pi-fill i{display:inline-block;width:16px;height:16px;border-radius:50%;background:conic-gradient(var(--fc,#8aa) calc(var(--fp,0)*1%),#ffffff1a 0);-webkit-mask:radial-gradient(circle,transparent 4.5px,#000 5px);mask:radial-gradient(circle,transparent 4.5px,#000 5px)}
+.pi-fill.ok{--fc:#55f2ad;color:#55f2ad}
+.pi-fill.warn{--fc:#f2c955;color:#f2c955}
+.pi-fill.bad{--fc:#f2705a;color:#f2705a}
+.pi-fill.unknown i{background:#ffffff2a}
+.chat{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+.chat-head{padding:8px 22px;border-bottom:1px solid #ffffff0a;display:flex;gap:10px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:12px}
+.scroll{flex:1;overflow:auto;padding:18px 26px;min-height:0}
+.inner{max-width:1100px;margin:0 auto}
+.item{margin:0 0 18px}
+.item .who{font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.8px;margin-bottom:4px}
+.item.user .body{background:#55f2ad14;border:1px solid #55f2ad33;border-radius:12px;padding:10px 14px;white-space:pre-wrap;word-break:break-word}
+.item.assistant{padding-left:14px;border-left:3px solid #55f2ad55}
+.body{font-size:15.5px;line-height:1.65;word-break:break-word}
+.body p{margin:0 0 10px}
+.body p:last-child{margin-bottom:0}
+.body h1,.body h2,.body h3,.body h4{margin:14px 0 6px;line-height:1.3}
+.body h1{font-size:21px}.body h2{font-size:19px}.body h3{font-size:17px}.body h4{font-size:16px}
+.body ul,.body ol{margin:4px 0 10px;padding-left:24px}
+.body code{font:13.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:#ffffff0d;border-radius:5px;padding:1px 5px}
+.body pre{margin:8px 0 12px;padding:10px 12px;background:#06100e;border:1px solid var(--line);border-radius:10px;overflow:auto;white-space:pre;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#c9ded4}
+.body pre code{background:none;padding:0}
+.body blockquote{margin:6px 0 10px;padding:2px 12px;border-left:3px solid var(--line);color:var(--muted)}
+.body a{text-decoration:underline}
+.body table{border-collapse:collapse;margin:6px 0 10px;font-size:14px}
+.body th,.body td{border:1px solid var(--line);padding:4px 8px;text-align:left}
+details.tools{margin:0 0 14px;border:1px solid #ffffff0d;border-radius:10px;background:#ffffff03;color:var(--muted)}
+details.tools summary{cursor:pointer;padding:6px 12px;font-size:12px}
+details.tools pre{margin:0;padding:6px 12px 10px;white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+.hint{color:var(--muted);font-size:14px}
+.compose{border-top:1px solid var(--line);background:#0b1714cc;padding:10px 26px 14px}
+.compose .inner{display:flex;flex-direction:column;gap:8px}
+.compose textarea{width:100%;min-height:96px;max-height:40vh;resize:vertical;font-size:15px;line-height:1.5}
+.compose-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.compose-row label{display:flex;align-items:center;gap:6px;font-size:13px}
+.compose-row .send{margin-left:auto;padding:9px 20px}
+.attaches{display:flex;gap:8px;flex-wrap:wrap}
+#attaches[hidden]{display:none}
+.attaches img{width:76px;height:76px;object-fit:cover;border-radius:10px;border:1px solid var(--line);display:block;background:#06100e}
+.attach{position:relative}
+.attach button{position:absolute;top:-7px;right:-7px;min-height:0;height:22px;width:22px;padding:0;border-radius:50%;background:#1c2e29;border:1px solid #30483f;color:var(--text);font-size:13px;line-height:1}
+.compose.dragover{outline:2px dashed var(--green);outline-offset:-6px}
+.queue-strip{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted);border-top:1px solid var(--line);background:#0b1714cc;padding:7px 26px}
+.queue-strip[hidden]{display:none}
+.queue-chip{border:1px solid var(--line);background:var(--panel2);border-radius:999px;padding:3px 10px;color:var(--text);max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.queue-fail{color:var(--red);max-width:460px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.apps-toggle{background:none;border:1px solid transparent;color:var(--muted);font-size:11px;min-height:26px;padding:3px 6px;text-transform:uppercase;letter-spacing:1px}
+.apps-toggle:hover{color:var(--text)}
+.stop-btn{background:#d93838;color:#fff;border:1px solid #d93838;font-weight:600;padding:8px 16px;border-radius:8px}
+.stop-btn:hover:not(:disabled){background:#b92b2b}
+.stop-btn:disabled{opacity:.35;background:transparent;color:var(--muted);border-color:var(--line);cursor:default}
+@media(max-width:820px){
+ html,body{height:auto;min-height:100%}
+ body{overflow:auto}
+ .main{flex-direction:column;flex:none}
+ .side{width:100%;flex:none;border-right:0;border-bottom:1px solid var(--line);max-height:none;overflow:visible}
+ .folders,.folders.dash{flex:none;overflow:visible;max-height:none}
+ .threads{flex:none;overflow:auto;max-height:40vh}
+ .chat{flex:none}
+ .side.closed{display:none}
+ .side-toggle{display:inline-block}
+ .scroll{min-height:45vh;max-height:65vh;flex:none;overflow:auto;padding:14px}
+ .top .right{margin-left:0}
+ input,textarea,select{font-size:16px}
+ .compose textarea{font-size:16px}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>PiBot</h1>
+  <button type="button" class="secondary side-toggle" id="side-toggle">Threads</button>
+  <span class="tag" id="pi-status"><i class="dot" id="pi-dot"></i><span id="pi-status-text">–</span></span>
+  <div class="right">
+    <button type="button" class="secondary sound-toggle" id="sound-toggle" title="Completion chime on/off">🔔</button>
+    <button type="button" class="secondary" id="pibot-restart" title="Restart the PiBot server">Restart PiBot</button>
+    <span class="pibot-restart-msg" id="pibot-restart-msg" role="status" aria-live="polite"></span>
+  </div>
+</header>
+<div class="main">
+  <aside class="side" id="side">
+    <div class="side-head"><button type="button" class="secondary" id="new-project">+ Project</button></div>
+    <div class="project-form" id="project-form" hidden>
+      <label class="tag" for="project-title">Title</label>
+      <input type="text" id="project-title" maxlength="60" placeholder="e.g. Notes">
+      <label class="tag" for="project-path">Path</label>
+      <input type="text" id="project-path" maxlength="1000" placeholder="/home/you/projects/notes or ~/projects/notes">
+      <div class="side-head"><button type="button" class="secondary" id="project-save">Save</button><button type="button" class="secondary" id="project-cancel">Cancel</button></div>
+      <div class="msg" id="project-msg"></div>
+    </div>
+    <div class="side-head" id="back-row" hidden><button type="button" class="secondary" id="back-projects">‹ All projects</button></div>
+    <div class="project-info" id="project-info" hidden>
+      <div class="project-title" id="project-title-view"></div>
+      <div class="project-path" id="project-path-view"></div>
+      <div class="side-head"><button type="button" class="secondary" id="project-rename">Rename</button><button type="button" class="secondary" id="project-delete">Remove</button></div>
+      <div class="project-form" id="project-rename-form" hidden>
+        <label class="tag" for="project-new-title">New title</label>
+        <input type="text" id="project-new-title" maxlength="60">
+        <div class="side-head"><button type="button" class="secondary" id="project-rename-save">Save</button><button type="button" class="secondary" id="project-rename-cancel">Cancel</button></div>
+      </div>
+      <div class="msg" id="project-action-msg"></div>
+    </div>
+    <h2 id="projects-head">Projects</h2>
+    <div class="folders" id="folders"></div>
+    <div class="side-head" id="thread-row" hidden><button type="button" class="secondary" id="new-thread">+ Thread</button></div>
+    <div class="project-form" id="thread-form" hidden>
+      <label class="tag" for="thread-name">Thread name</label>
+      <input type="text" id="thread-name" maxlength="80" placeholder="e.g. API cleanup">
+      <div class="side-head"><button type="button" class="secondary" id="thread-create">Create</button><button type="button" class="secondary" id="thread-cancel">Cancel</button></div>
+      <div class="msg" id="thread-form-msg"></div>
+    </div>
+    <h2 id="threads-head" hidden>Threads</h2>
+    <div class="threads" id="threads"></div>
+    <div class="msg" id="thread-msg"></div>
+    <div class="side-head" id="routine-row" hidden><button type="button" class="secondary" id="new-routine">+ Routine</button></div>
+    <div class="project-form" id="routine-form" hidden>
+      <label class="tag" for="routine-label">Name</label>
+      <input type="text" id="routine-label" maxlength="80" placeholder="e.g. Nightly review">
+      <label class="tag" for="routine-prompt">Prompt</label>
+      <textarea id="routine-prompt" maxlength="4000" placeholder="What Pi should do in its own thread…"></textarea>
+      <label class="tag">Schedule</label>
+      <div class="routine-plan">
+        <select id="routine-schedule"><option value="daily">daily</option><option value="weekly">weekly</option></select>
+        <input type="time" id="routine-time" value="22:00">
+        <select id="routine-weekday" hidden>
+          <option value="0">Mon</option><option value="1">Tue</option><option value="2">Wed</option>
+          <option value="3">Thu</option><option value="4">Fri</option><option value="5">Sat</option><option value="6">Sun</option>
+        </select>
+      </div>
+      <label class="tag" title="Without write permission Pi only reads and changes nothing.">
+        <input type="checkbox" id="routine-write"> Allow writes
+      </label>
+      <div class="side-head"><button type="button" class="secondary" id="routine-save">Save</button><button type="button" class="secondary" id="routine-cancel">Cancel</button></div>
+      <div class="msg" id="routine-msg"></div>
+    </div>
+    <button type="button" class="apps-toggle" id="routines-toggle" hidden aria-expanded="false">▸ Routines</button>
+    <div class="threads" id="routines"></div>
+  </aside>
+  <section class="chat">
+    <div class="chat-head" id="chat-head">new conversation</div>
+    <div class="scroll" id="scroll"><div class="inner" id="history"></div></div>
+    <div class="queue-strip" id="queue-strip" hidden></div>
+    <div class="compose">
+      <div class="inner">
+        <textarea id="prompt" maxlength="20000" placeholder="Ask Pi…"></textarea>
+        <div class="attaches" id="attaches" hidden></div>
+        <div class="compose-row">
+          <button type="button" class="secondary" id="attach-btn" title="Attach an image, or drop / paste one">📎 Image</button>
+          <input type="file" id="attach-file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+          <label class="tag"><input type="checkbox" id="pi-write"> Allow writes</label>
+          <span class="tag" id="rights-note">Read only: Pi can inspect files but cannot change them</span>
+          <button type="button" class="primary send" id="send">Send</button>
+          <button type="button" class="stop-btn" id="stop" disabled>Stop</button>
+        </div>
+        <div class="msg" id="attach-msg"></div>
+      </div>
+    </div>
+  </section>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let state=null;
+const ui={project:null,sending:false,folder:null,folderTouched:false,history:null,historyId:null,historyLoading:false,historyStamp:null,restoreAttempt:null,renameId:null,threads:[],threadsRev:null,threadsLoading:false,pendingPrompt:null,attaches:[],restoring:false,restored:false,routineProject:null};
+function piPost(path,body){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})}
+function esc(t){return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function inline(t){let s=esc(t);
+ s=s.replace(/`([^`\n]+)`/g,(m,c)=>'<code>'+c+'</code>');
+ s=s.replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>');
+ s=s.replace(/(^|[^*])\*([^*\n]+)\*/g,'$1<em>$2</em>');
+ s=s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');
+ return s}
+function md(text){const lines=String(text||'').replace(/\r/g,'').split('\n');let out='',i=0,para=[],list=null;
+ const flushP=()=>{if(para.length){out+='<p>'+para.map(inline).join('<br>')+'</p>';para=[]}};
+ const flushL=()=>{if(list){out+='</'+list+'>';list=null}};
+ while(i<lines.length){const ln=lines[i];
+  const fence=ln.match(/^\s*```/);
+  if(fence){flushP();flushL();const buf=[];i++;while(i<lines.length&&!/^\s*```/.test(lines[i])){buf.push(lines[i]);i++}i++;out+='<pre><code>'+esc(buf.join('\n'))+'</code></pre>';continue}
+  const h=ln.match(/^(#{1,4})\s+(.*)$/);
+  if(h){flushP();flushL();out+='<h'+h[1].length+'>'+inline(h[2])+'</h'+h[1].length+'>';i++;continue}
+  if(/^\s*>\s?/.test(ln)){flushP();flushL();const buf=[];while(i<lines.length&&/^\s*>\s?/.test(lines[i])){buf.push(lines[i].replace(/^\s*>\s?/,''));i++}out+='<blockquote>'+buf.map(inline).join('<br>')+'</blockquote>';continue}
+  const ul=ln.match(/^\s*[-*+]\s+(.*)$/),ol=ln.match(/^\s*\d+[.)]\s+(.*)$/);
+  if(ul||ol){flushP();const kind=ul?'ul':'ol';if(list!==kind){flushL();out+='<'+kind+'>';list=kind}out+='<li>'+inline((ul||ol)[1])+'</li>';i++;continue}
+  if(!ln.trim()){flushP();flushL();i++;continue}
+  flushL();para.push(ln);i++}
+ flushP();flushL();return out}
+function short(t,n){t=String(t||'').replace(/\s+/g,' ').trim();return t.length>n?t.slice(0,n)+' …':t}
+function thrDate(sec){if(!sec)return '';const d=new Date(sec*1000);return d.toLocaleDateString(undefined,{day:'2-digit',month:'2-digit'})+' '+d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}
+function piFillNum(n){return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g,",")}
+function compBadge(x){if(!x||!(x.compressed_count>0))return null;const el=document.createElement('span');el.className='comp-badge';el.textContent='🗜 '+x.compressed_count+'×';
+ const parts=[];if(x.shrunk_count>0)parts.push(x.shrunk_count+'× compacted');if(x.compaction_count>0)parts.push(x.compaction_count+'× compressed by Pi');
+ el.title='Already compacted: '+(parts.join(', ')||x.compressed_count+'×');return el}
+function piFillEl(f){const el=document.createElement('span');el.className='pi-fill';if(!f||f.percent===null||f.percent===undefined||!f.limit){el.classList.add('unknown');el.appendChild(document.createElement('i'));const t=document.createElement('span');t.textContent='?';el.appendChild(t);el.title=f&&f.tokens?'About '+piFillNum(f.tokens)+' tokens. The model context window is unknown, so no percentage is shown.':'Context usage unknown.';return el}
+const pc=Math.max(0,f.percent);el.classList.add(pc<60?'ok':pc<=85?'warn':'bad');el.style.setProperty('--fp',Math.min(100,pc));el.appendChild(document.createElement('i'));const t=document.createElement('span');t.textContent=pc+' %';el.appendChild(t);el.title=(f.estimated?'Estimated: about ':'About ')+piFillNum(f.tokens)+' of '+piFillNum(f.limit)+' tokens. At 100% Pi compacts automatically.';return el}
+
+let sndCtx=null,sndOn=true,sndPrev=null;
+try{sndOn=localStorage.getItem('pibot-chime')!=='off'}catch(e){}
+function sndUnlock(){try{const C=window.AudioContext||window.webkitAudioContext;if(!C)return;if(!sndCtx)sndCtx=new C();if(sndCtx.state==='suspended')sndCtx.resume()}catch(e){}}
+function sndTone(kind){
+ sndUnlock();if(!sndCtx)return;
+ const t0=sndCtx.currentTime+0.02;
+ const notes=kind==='error'?[[392,0],[294,0.13]]:[[659,0],[880,0.13]];
+ notes.forEach(n=>{const o=sndCtx.createOscillator(),g=sndCtx.createGain();o.type='sine';o.frequency.value=n[0];
+  const a=t0+n[1];g.gain.setValueAtTime(0.0001,a);g.gain.exponentialRampToValueAtTime(0.12,a+0.03);g.gain.exponentialRampToValueAtTime(0.0001,a+0.18);
+  o.connect(g);g.connect(sndCtx.destination);o.start(a);o.stop(a+0.2)});
+}
+function sndButton(){const b=$('sound-toggle');b.textContent=sndOn?'🔔':'🔕';b.classList.toggle('off',!sndOn);b.setAttribute('aria-pressed',sndOn?'true':'false')}
+function sndWatch(p){
+ const run=!!p.running,job=p.job||null;
+ if(sndPrev===null){sndPrev=run;return}
+ const was=sndPrev;sndPrev=run;
+ if(was&&!run&&job&&job.result!=='stopped')sndPlay(job.result==='error'?'error':'ok');
+}
+function sndPlay(kind){if(sndOn)sndTone(kind)}
+function runningNow(){return ui.sending||!!(state&&state.pi&&state.pi.running)}
+
+function renderTop(s){const p=s.pi||{};
+ const run=!!p.running;const dot=$('pi-dot');dot.classList.toggle('run',run);const st=$('pi-status');st.classList.toggle('run',run);st.classList.toggle('ready',!run);
+ const job=p.job||{};
+ $('pi-status-text').textContent=(run?'Pi running':'Pi ready')+(job.model_label?' · '+job.model_label:(p.model_label?' · '+p.model_label:''));
+ const qn=(p.queue||[]).length;if(qn)$('pi-status-text').textContent+=' · '+qn+(qn===1?' job':' jobs')+' queued';
+ if(p.pi_found===false)$('pi-status-text').textContent+=' · Pi CLI not found';
+ $('stop').disabled=!run;
+}
+
+function renderProjectInfo(folders,dash){const box=$('project-info');box.hidden=dash;if(dash){$('project-rename-form').hidden=true;return}
+ const f=folders.find(x=>x.key===ui.project)||{};
+ $('project-title-view').textContent=f.label||'';
+ const pth=f.path||'';$('project-path-view').textContent=pth;$('project-path-view').title=pth}
+function projectRenameClose(){$('project-rename-form').hidden=true;$('project-action-msg').textContent=''}
+async function projectRenameSave(){const title=$('project-new-title').value.trim();if(!title){$('project-action-msg').textContent='Please enter a title.';return}
+ try{const r=await piPost('/api/pi/folder/rename',{key:ui.project,title:title});let d={};try{d=await r.json()}catch{}
+  if(r.status!==200){$('project-action-msg').textContent=d.error||'The title was not saved.';return}}catch(e){$('project-action-msg').textContent='No connection to PiBot.';return}
+ projectRenameClose();await refresh();$('folders').dataset.sig='';renderFolders((state&&state.pi)||{});renderThreads(true)}
+async function projectDelete(){if(!ui.project)return;const f=(((state&&state.pi)||{}).folders||[]).find(x=>x.key===ui.project)||{};
+ if(!confirm('Remove project “'+(f.label||'')+'” from the list? Only the list entry is removed. The folder and threads stay on disk.'))return;
+ try{const r=await piPost('/api/pi/folder/delete',{key:ui.project});let d={};try{d=await r.json()}catch{}
+  if(r.status!==200){$('project-action-msg').textContent=d.error||'The project was not removed.';return}
+  ui.project=null;projectRenameClose();thrMsg(d.message||'')}catch(e){$('project-action-msg').textContent='No connection to PiBot.';return}
+ await refresh();$('folders').dataset.sig='';renderFolders((state&&state.pi)||{});renderThreads(true)}
+function renderFolders(p){const box=$('folders');const folders=p.folders||[];
+ if(ui.project&&!folders.some(f=>f.key===ui.project))ui.project=null;
+ if(ui.project)ui.folder=ui.project;
+ const dash=!ui.project;
+ $('back-row').hidden=dash;$('thread-row').hidden=dash;$('threads-head').hidden=dash;$('threads').hidden=dash;$('routine-row').hidden=dash;$('routines-toggle').hidden=dash;routinesApplyOpen();
+ $('projects-head').textContent=dash?'Projects ('+folders.length+')':'Project';
+ renderProjectInfo(folders,dash);
+ box.classList.toggle('dash',dash);
+ const counts={};ui.threads.forEach(t=>{counts[t.folder]=(counts[t.folder]||0)+1});
+ const sig=JSON.stringify([folders,ui.project,counts]);if(box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
+ if(dash&&!folders.length){const e=document.createElement('div');e.className='empty';e.textContent='No projects yet. Add a folder with + Project.';box.appendChild(e)}
+ folders.filter(f=>dash||f.key===ui.project).forEach(f=>{const b=document.createElement('button');b.type='button';b.className='folder'+(dash?' card':' on');const n=document.createElement('span');n.textContent=f.label;const c=document.createElement('small');c.textContent=(counts[f.key]||0)+' thread'+((counts[f.key]||0)===1?'':'s');b.append(n,c);if(f.path)b.title=f.path;
+  b.onclick=()=>{if(ui.project===f.key)return;ui.project=f.key;ui.folder=f.key;ui.folderTouched=true;box.dataset.sig='';renderFolders((state&&state.pi)||{});renderThreads(true)};box.appendChild(b)})}
+
+async function thrLoad(){if(ui.threadsLoading)return;ui.threadsLoading=true;try{const r=await fetch('/api/pi/threads');if(r.ok){const d=await r.json();ui.threads=Array.isArray(d.threads)?d.threads:[];if(state)renderFolders(state.pi||{});renderThreads(true)}}catch(e){}ui.threadsLoading=false}
+
+function renderThreads(force){const list=$('threads');const p=(state&&state.pi)||{};const running=runningNow();const cur=p.session&&p.session.id;
+ const items=ui.threads.filter(t=>t.folder===ui.folder);
+ const sig=JSON.stringify([items.map(t=>[t.id,t.title,t.updated,t.turns,t.fill,t.compressed_count]),cur,running,ui.folder,ui.renameId,$('pi-write').checked]);if(!force&&list.dataset.sig===sig)return;list.dataset.sig=sig;const top=list.scrollTop;list.textContent='';
+ const f=(p.folders||[]).find(x=>x.key===ui.folder);$('threads-head').textContent='Threads'+(f?' · '+f.label:'')+' ('+items.length+')';
+ if(!items.length){const e=document.createElement('div');e.className='empty';e.textContent='No saved threads in this project yet.';list.appendChild(e)}
+ items.forEach(t=>{const row=document.createElement('div');row.className='thread'+(t.id===cur?' current':'');
+  const b=document.createElement('button');b.type='button';b.className='thread-title';b.textContent=t.title+(t.id===cur?' (open)':'');b.disabled=running;b.onclick=()=>thrOpen(t.id);
+  const meta=document.createElement('div');meta.className='thread-meta';const d=document.createElement('span');d.textContent=thrDate(t.updated)+' · '+t.turns+' prompt'+(t.turns===1?'':'s');meta.appendChild(d);const cb=compBadge(t);if(cb)meta.appendChild(cb);meta.appendChild(piFillEl(t.fill));
+  row.append(b,meta);
+  if(t.id===cur){const a=document.createElement('div');a.className='thread-actions';
+   const rb=document.createElement('button');rb.type='button';rb.className='secondary';rb.textContent='Remember & Compact';const open=!!(p.session&&!p.session.missing&&((p.session.turns||0)>0||p.session.thread));rb.disabled=running||!open||!$('pi-write').checked;rb.title=!$('pi-write').checked?'Needs Allow writes, because Pi updates AGENTS.md.':'Pi writes the important notes from the open thread into this folder’s AGENTS.md, then compact the thread.';rb.onclick=remember;
+   const rn=document.createElement('button');rn.type='button';rn.className='secondary';rn.textContent='Rename';rn.disabled=running;rn.onclick=()=>{ui.renameId=t.id;renderThreads(true)};
+   const del=document.createElement('button');del.type='button';del.className='secondary';del.textContent='Delete';del.disabled=running;del.onclick=()=>thrDelete(t);
+   a.append(rb,rn,del);row.appendChild(a);
+   if(ui.renameId===t.id){const rr=document.createElement('div');rr.className='rename';const inp=document.createElement('input');inp.type='text';inp.maxLength=80;inp.value=t.custom_title?t.title:'';inp.placeholder='New title';const ok=document.createElement('button');ok.type='button';ok.className='secondary';ok.textContent='Save';ok.onclick=()=>thrRename(t.id,inp.value);inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();thrRename(t.id,inp.value)}if(e.key==='Escape'){ui.renameId=null;renderThreads(true)}};const no=document.createElement('button');no.type='button';no.className='secondary';no.textContent='Cancel';no.onclick=()=>{ui.renameId=null;renderThreads(true)};rr.append(inp,ok,no);row.appendChild(rr);setTimeout(()=>inp.focus(),0)}}
+  else{const a=document.createElement('div');a.className='thread-actions';const rn=document.createElement('button');rn.type='button';rn.className='secondary';rn.textContent='Rename';rn.disabled=running;rn.onclick=()=>{ui.renameId=t.id;renderThreads(true)};const del=document.createElement('button');del.type='button';del.className='secondary';del.textContent='Delete';del.disabled=running;del.onclick=()=>thrDelete(t);a.append(rn,del);row.appendChild(a);
+   if(ui.renameId===t.id){const rr=document.createElement('div');rr.className='rename';const inp=document.createElement('input');inp.type='text';inp.maxLength=80;inp.value=t.custom_title?t.title:'';inp.placeholder='New title';const ok=document.createElement('button');ok.type='button';ok.className='secondary';ok.textContent='Save';ok.onclick=()=>thrRename(t.id,inp.value);inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();thrRename(t.id,inp.value)}};rr.append(inp,ok);row.appendChild(rr)}}
+  list.appendChild(row)});
+ list.scrollTop=top}
+
+async function thrOpen(id){if(runningNow())return;thrMsg('');try{const r=await piPost('/api/pi/thread/open',{id:id});let d={};try{d=await r.json()}catch{}if(r.status!==200){thrMsg(d.error||'The thread could not be opened.');return}ui.history=d;ui.historyId=id;ui.folder=d.folder||ui.folder;if(d.folder)ui.project=d.folder;ui.folderTouched=false}catch(e){thrMsg('No connection to PiBot.')}
+ try{const r=await fetch('/api/state');if(r.ok)render(await r.json())}catch{}renderThreads(true);renderChat();scrollDown(true)}
+async function restoreSession(id){ui.restoring=true;try{const r=await piPost('/api/pi/thread/open',{id:id});let d={};try{d=await r.json()}catch{}if(r.status===200){ui.history=d;ui.historyId=id;ui.folder=d.folder||ui.folder;if(d.folder)ui.project=d.folder;ui.folderTouched=false;renderFolders((state&&state.pi)||{});renderThreads(true);renderChat();scrollDown(true)}}catch(e){}ui.restoring=false}
+async function reloadHistory(id){if(!id||ui.historyLoading)return;ui.historyLoading=true;try{const r=await piPost('/api/pi/thread/history',{id:id});let d={};try{d=await r.json()}catch{}if(r.status===200){ui.history=d;ui.historyId=id;if(d.folder){ui.folder=d.folder;ui.project=d.folder}renderChat();scrollDown(true)}}catch(e){}ui.historyLoading=false}
+
+const routinesUi={open:false};
+function routinesApplyOpen(){$('routines').hidden=$('routines-toggle').hidden||!routinesUi.open;$('routines-toggle').setAttribute('aria-expanded',String(routinesUi.open));$('routines-toggle').textContent=(routinesUi.open?'▾':'▸')+' Routines';try{localStorage.setItem('pibot-routines-open',routinesUi.open?'1':'0')}catch(e){}}
+$('routines-toggle').onclick=()=>{routinesUi.open=!routinesUi.open;routinesApplyOpen()};
+try{routinesUi.open=localStorage.getItem('pibot-routines-open')==='1'}catch(e){}
+function routineNext(r){const m=/^(\d{2}):(\d{2})$/.exec(String(r.time||''));if(!m)return 0;
+ const d=new Date();d.setHours(Number(m[1]),Number(m[2]),0,0);
+ if(d.getTime()/1000<=(r.last_run||0))d.setDate(d.getDate()+1);
+ if(r.schedule==='weekly'){const want=(Number(r.weekday||0)+1)%7;let g=0;while(d.getDay()!==want&&g<8){d.setDate(d.getDate()+1);g++}}
+ return d.getTime()/1000}
+function routineNextText(r){const ts=routineNext(r);if(!ts)return '';const d=new Date(ts*1000),now=new Date();
+ const hm=d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});
+ if(d.toDateString()===now.toDateString())return 'today '+hm;
+ const mor=new Date(now);mor.setDate(mor.getDate()+1);
+ if(d.toDateString()===mor.toDateString())return 'tomorrow '+hm;
+ return ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][(d.getDay()+6)%7]+' '+thrDate(ts)}
+function routineFormClose(){$('routine-form').hidden=true;$('routine-msg').textContent=''}
+function routineForm(r){const f=$('routine-form');if(!f.hidden&&(!r||f.dataset.key===r.key)){routineFormClose();return}
+ f.hidden=false;f.dataset.key=r?r.key:'';ui.routineProject=ui.folder;
+ $('routine-label').value=r?r.label:'';$('routine-prompt').value=r?(r.prompt||''):'';
+ $('routine-schedule').value=r?r.schedule:'daily';$('routine-time').value=r?r.time||'22:00':'22:00';$('routine-write').checked=r?!!r.allow_write:false;
+ const tag=$('routine-weekday');tag.hidden=(r?r.schedule:'daily')!=='weekly';tag.value=String(r?(r.weekday||0):0);
+ $('routine-msg').textContent='';setTimeout(()=>$('routine-label').focus(),0)}
+$('routine-schedule').onchange=()=>{$('routine-weekday').hidden=$('routine-schedule').value!=='weekly'};
+async function routineAct(action,key){let msg='';try{const r=await piPost('/api/pi/routines',{action:action,key:key});let d={};try{d=await r.json()}catch{}if(!(r.ok||r.status===200||r.status===202))msg=d.error||'The routine could not be updated.'}catch(e){msg='No connection to PiBot.'}
+ if(msg)thrMsg(msg);await refresh();renderRoutines((state&&state.pi)||{})}
+function renderRoutines(p){const box=$('routines');const rs=(p.routines||[]).filter(r=>r.folder===ui.folder);const running=runningNow();
+ const sig=JSON.stringify([rs,ui.folder,running,p.routines_error,Math.floor(Date.now()/60000)]);if(box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
+ if(p.routines_error){const e=document.createElement('div');e.className='msg';e.textContent=p.routines_error;box.appendChild(e)}
+ if(!rs.length){const e=document.createElement('div');e.className='empty';e.textContent='No routines yet. A routine is a recurring job that runs in its own thread.';box.appendChild(e)}
+ const wtag=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+ rs.forEach(r=>{const row=document.createElement('div');row.className='thread';
+  const head=document.createElement('button');head.type='button';head.className='thread-title';head.textContent=r.label+(r.active?'':' (paused)');head.title='Edit';head.onclick=()=>routineForm(r);
+  const meta=document.createElement('div');meta.className='thread-meta';const st=document.createElement('span');
+  const rnt=r.active?routineNextText(r):'';
+  st.textContent=(r.schedule==='weekly'?'weekly '+(wtag[r.weekday||0]||'?')+' ':'daily ')+(r.time||'')+(rnt?' · next '+rnt:'')+(r.last_run?' · last '+thrDate(r.last_run)+(r.last_status?' · '+r.last_status:''):' · not run yet')+(r.allow_write?' · writes allowed':' · read only');
+  meta.appendChild(st);row.append(head,meta);
+  const a=document.createElement('div');a.className='thread-actions';
+  const ed=document.createElement('button');ed.type='button';ed.className='secondary';ed.textContent='Edit';ed.onclick=()=>routineForm(r);
+  const tg=document.createElement('button');tg.type='button';tg.className='secondary';tg.textContent=r.active?'Pause':'Resume';tg.onclick=()=>routineAct('toggle',r.key);
+  const run=document.createElement('button');run.type='button';run.className='secondary';run.textContent='Run now';run.disabled=running;run.title=r.allow_write?'Run immediately in its own thread (writes allowed).':'Run immediately in its own thread (read only).';run.onclick=()=>routineAct('run',r.key);
+  const del=document.createElement('button');del.type='button';del.className='secondary';del.textContent='Delete';del.disabled=running;del.onclick=()=>{if(confirm('Delete routine “'+r.label+'”?'))routineAct('delete',r.key)};
+  a.append(ed,tg,run,del);row.appendChild(a);box.appendChild(row)})}
+$('new-routine').onclick=()=>{if(runningNow()||!ui.project)return;routineForm(null)};
+$('routine-cancel').onclick=routineFormClose;
+$('routine-save').onclick=async()=>{const key=$('routine-form').dataset.key;const list=((state&&state.pi)||{}).routines||[];const ob=key?list.find(x=>x.key===key):null;
+ const routine={key:key||null,label:$('routine-label').value,prompt:$('routine-prompt').value,schedule:$('routine-schedule').value,time:$('routine-time').value,weekday:Number($('routine-weekday').value),folder:ui.routineProject||ui.folder,active:ob?!!ob.active:true,allow_write:$('routine-write').checked};
+ let msg='';try{const r=await piPost('/api/pi/routines',{action:'save',routine:routine});let d={};try{d=await r.json()}catch{}if(r.status!==200)msg=d.error||'The routine was not saved.'}catch(e){msg='No connection to PiBot.'}
+ if(msg){$('routine-msg').textContent=msg;return}
+ routineFormClose();routinesUi.open=true;routinesApplyOpen();await refresh();renderRoutines((state&&state.pi)||{})};
+async function thrRename(id,title){try{const r=await piPost('/api/pi/thread/rename',{id:id,title:title});let d={};try{d=await r.json()}catch{}if(r.status!==200){thrMsg(d.error||'The title was not saved.');return}thrMsg('')}catch(e){thrMsg('No connection to PiBot.')}ui.renameId=null;await thrLoad()}
+async function thrDelete(t){if(runningNow())return;if(!confirm('Delete thread “'+t.title+'”? This cannot be undone.'))return;try{const r=await piPost('/api/pi/thread/delete',{id:t.id});let d={};try{d=await r.json()}catch{}if(r.status!==200){thrMsg(d.error||'The thread was not deleted.');return}thrMsg('')}catch(e){thrMsg('No connection to PiBot.')}if(ui.historyId===t.id){ui.history=null;ui.historyId=null}await thrLoad();renderChat()}
+function thrMsg(t){$('thread-msg').textContent=t||''}
+
+function chatTime(ts){if(!ts)return '';const d=new Date(ts*1000),n=new Date();const hm=d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});const same=d.getFullYear()===n.getFullYear()&&d.getMonth()===n.getMonth()&&d.getDate()===n.getDate();return same?hm:d.toLocaleDateString(undefined,{day:'2-digit',month:'2-digit'})+' '+hm}
+function chatTimeFull(ts){const d=new Date(ts*1000);return d.toLocaleDateString(undefined,{day:'2-digit',month:'2-digit',year:'numeric'})+' '+d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'})}
+function itemEl(role,text,ts){const div=document.createElement('div');div.className='item '+role;const w=document.createElement('div');w.className='who';w.textContent=(role==='user'?'You':'Pi')+(ts?' · '+chatTime(ts):'');if(ts)w.title=chatTimeFull(ts);const b=document.createElement('div');b.className='body';if(role==='user')b.textContent=text;else b.innerHTML=md(text);div.append(w,b);return div}
+function toolsEl(text,label){const d=document.createElement('details');d.className='tools';const s=document.createElement('summary');const t=String(text||'');s.textContent=(label||'Tools')+' · '+short(t,90);const pre=document.createElement('pre');pre.textContent=t;d.append(s,pre);return d}
+function renderChat(){const p=(state&&state.pi)||{};const box=$('history');const sc=$('scroll');const near=sc.scrollHeight-sc.scrollTop-sc.clientHeight<80;const s=p.session;const job=p.job;
+ const h=ui.history&&s&&ui.historyId===s.id?ui.history:null;
+ const sig=JSON.stringify([h?h.items:null,p.text,job,p.steps,s&&s.id,ui.historyId,ui.pendingPrompt&&ui.pendingPrompt.text,(ui.pendingPrompt&&ui.pendingPrompt.images)?ui.pendingPrompt.images.length:0]);if(box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
+ if(h){(h.items||[]).forEach(it=>{if(it.role==='tools')box.appendChild(toolsEl(it.text));else box.appendChild(itemEl(it.role==='user'?'user':'assistant',it.text,it.ts))})}
+ const sid=s&&s.id;
+ const historyReady=!!(h&&(h.items||[]).length&&job&&!job.running&&ui.historyId===sid);
+ const uprompt=(job&&job.prompt&&(!job.session||job.session===sid))?job.prompt:((ui.pendingPrompt&&ui.pendingPrompt.session===sid)?ui.pendingPrompt.text:'');
+ if(uprompt&&!historyReady){const its=(h&&h.items)||[];let lastU=null;for(let i=its.length-1;i>=0;i--){if(its[i].role==='user'){lastU=its[i];break}}
+  if(!(lastU&&(lastU.text||'').trim()===uprompt.trim())){const el=itemEl('user',uprompt,(job&&job.started)||(ui.pendingPrompt&&ui.pendingPrompt.ts));const pp=ui.pendingPrompt;
+   if(pp&&pp.images&&pp.images.length&&pp.text===uprompt){const row=document.createElement('div');row.className='attaches';row.style.marginTop='8px';pp.images.forEach(u=>{const im=document.createElement('img');im.src=u;row.appendChild(im)});el.querySelector('.body').appendChild(row)}
+   box.appendChild(el)}}
+ let txt=p.text||'';let note='';
+ if(job){if(job.running)note='… '+(job.activity||'Pi is working…');else if(job.message&&job.result!=='ok')note=job.message;else if(!txt)txt=job.message||''}
+ if((txt||note)&&!historyReady){const el=itemEl('assistant',txt,job?(job.running?job.started:(job.finished||job.started)):null);if(note){const n=document.createElement('p');n.className='hint';n.textContent=note;el.querySelector('.body').appendChild(n)}if(job){const w=el.querySelector('.who');w.textContent=w.textContent+' · '+(job.model_label||'')+(job.write?' · writes allowed':' · read only')}box.appendChild(el)}
+ else if(historyReady&&job&&job.result&&job.result!=='ok'&&job.message){const n=document.createElement('p');n.className='hint';n.textContent=job.message;box.appendChild(n)}
+ if((p.steps||[]).length){const d=toolsEl((p.steps||[]).join('\n'),'What Pi is doing ('+(p.steps||[]).length+')');let tutOpen=null;try{const v=localStorage.getItem('pibot-steps-open');if(v==='0'||v==='1')tutOpen=(v==='1')}catch(e){}d.open=(tutOpen===null?!!(job&&job.running):tutOpen);d.addEventListener('toggle',()=>{try{localStorage.setItem('pibot-steps-open',d.open?'1':'0')}catch(e){}});box.appendChild(d)}
+ if(!box.childNodes.length){const e=document.createElement('div');e.className='hint';e.textContent=s&&s.thread?'Thread “'+(s.folder_label||'')+'” is open. Click the thread on the left to see the previous messages.':'Write a prompt for Pi below. Open an earlier thread from the list on the left.';box.appendChild(e)}
+ const head=$('chat-head');head.textContent='';const t=document.createElement('span');t.textContent=s?('Conversation: '+(s.folder_label||'')+' · '+(s.turns||0)+' prompt'+((s.turns||0)===1?'':'s')):'new conversation';head.appendChild(t);const cb=compBadge(s);if(cb)head.appendChild(cb);if(s&&s.fill)head.appendChild(piFillEl(s.fill));
+ if(near)scrollDown()}
+function scrollDown(force){const sc=$('scroll');sc.scrollTop=sc.scrollHeight}
+function renderQueue(p){const strip=$('queue-strip');if(!strip)return;const q=p.queue||[];
+ const fails=(p.queue_failures||[]).filter(f=>Date.now()/1000-Number(f.time||0)<180);
+ if(!q.length&&!fails.length){if(!strip.hidden){strip.hidden=true;strip.textContent=''}return}
+ strip.hidden=false;strip.textContent='';
+ if(q.length){const t=document.createElement('span');t.className='tag';t.textContent='Queue ('+q.length+'):';strip.appendChild(t);
+  q.forEach((it,i)=>{const c=document.createElement('span');c.className='queue-chip';
+   c.title=(it.kind==='routine'?'Routine “'+(it.label||'')+'”':'“'+(it.label||'')+'”')+(it.folder?' · '+it.folder:'')+(it.write?' · writes allowed':' · read only')+(it.images?' · with image':'');
+   c.textContent=(i+1)+'. '+(it.kind==='routine'?'⏰ ':'')+short(it.label||'(no text)',60)+(it.images?' 🖼':'');strip.appendChild(c)})}
+ fails.forEach(f=>{const e=document.createElement('span');e.className='queue-fail';e.title=f.text||'';e.textContent='⚠ '+short(f.text||'',160);strip.appendChild(e)})}
+
+function render(s){state=s;pibotRestartSync();const p=s.pi||{};sndWatch(p);renderTop(s);
+ if(ui.threadsRev===null){ui.threadsRev=p.threads_rev;thrLoad()}else if(p.threads_rev!==ui.threadsRev){ui.threadsRev=p.threads_rev;thrLoad()}
+ const sess=p.session;const job=p.job;
+ if(sess&&!ui.restoring&&!runningNow()&&ui.historyId!==sess.id&&ui.restoreAttempt!==sess.id){ui.restoreAttempt=sess.id;ui.restored=true;restoreSession(sess.id)}
+ else if(sess&&ui.historyId===sess.id&&!runningNow()&&job&&job.finished&&ui.historyStamp!==job.finished){ui.historyStamp=job.finished;reloadHistory(sess.id)}
+ renderFolders(p);renderThreads(false);renderRoutines(p);renderQueue(p);
+ const running=runningNow();$('send').disabled=ui.sending;$('send').title=running?'Pi is busy — the new prompt will be queued.':'Send prompt to Pi';$('new-thread').disabled=running;$('new-project').disabled=running;
+ renderChat()}
+
+async function refresh(){try{const r=await fetch('/api/state');if(r.ok)render(await r.json())}catch(e){}}
+const ATTACH_MAX=4,ATTACH_MAX_BYTES=5*1024*1024;
+function attachMsg(t){$('attach-msg').textContent=t||''}
+function attachRender(){const box=$('attaches');box.textContent='';ui.attaches.forEach((a,i)=>{const d=document.createElement('div');d.className='attach';const im=document.createElement('img');im.src=a.url;im.alt=a.name;im.title=a.name+' · '+Math.max(1,Math.round(a.bytes/1024))+' KB';const x=document.createElement('button');x.type='button';x.textContent='×';x.title='Remove image';x.onclick=()=>{ui.attaches.splice(i,1);attachMsg('');attachRender()};d.append(im,x);box.appendChild(d)});box.hidden=!ui.attaches.length}
+function attachAdd(files){attachMsg('');let slots=ATTACH_MAX-ui.attaches.length;
+ for(const f of Array.from(files||[])){
+  if(slots<=0){attachMsg('At most '+ATTACH_MAX+' images per prompt.');break}
+  if(!/^image\/(png|jpeg|gif|webp)$/.test(f.type||'')){attachMsg('Only PNG, JPEG, GIF, and WebP images are allowed.');continue}
+  if(f.size>ATTACH_MAX_BYTES){attachMsg('“'+f.name+'” is too large — at most 5 MB per image.');continue}
+  slots--;
+  const rd=new FileReader();
+  rd.onload=()=>{if(ui.attaches.length>=ATTACH_MAX){attachMsg('At most '+ATTACH_MAX+' images per prompt.');return}ui.attaches.push({name:f.name,url:String(rd.result),b64:String(rd.result).split(',')[1]||'',mime:f.type,bytes:f.size});attachRender()};
+  rd.onerror=()=>attachMsg('“'+f.name+'” could not be read.');
+  rd.readAsDataURL(f)}}
+$('attach-btn').onclick=()=>$('attach-file').click();
+$('attach-file').onchange=e=>{attachAdd(e.target.files);e.target.value=''};
+(function(){const comp=document.querySelector('.compose');let depth=0;
+ comp.addEventListener('dragenter',e=>{e.preventDefault();depth++;comp.classList.add('dragover')});
+ comp.addEventListener('dragover',e=>e.preventDefault());
+ comp.addEventListener('dragleave',e=>{e.preventDefault();depth=Math.max(0,depth-1);if(!depth)comp.classList.remove('dragover')});
+ comp.addEventListener('drop',e=>{e.preventDefault();depth=0;comp.classList.remove('dragover');const dt=e.dataTransfer;if(dt&&dt.files&&dt.files.length)attachAdd(dt.files)});
+ $('prompt').addEventListener('paste',e=>{const cd=e.clipboardData;if(!cd||!cd.items)return;const files=[];for(const it of cd.items){if(it.kind==='file'&&/^image\//.test(it.type||'')){const f=it.getAsFile();if(f)files.push(f)}}if(files.length){e.preventDefault();attachAdd(files)}})})();
+
+async function piSend(){sndUnlock();if(ui.sending)return;if(!ui.project){thrMsg('Please choose a project on the left first.');return}const raw=$('prompt').value;const prompt=raw.trim();if(!prompt)return;const write=$('pi-write').checked;const folder=ui.folder;
+ const body={prompt:prompt,folder:folder,write:write};if(ui.attaches.length)body.images=ui.attaches.map(a=>({data:a.b64,mimeType:a.mime}));
+ ui.sending=true;$('send').disabled=true;let msg='';
+ ui.pendingPrompt={text:prompt,ts:Date.now()/1000,session:((state&&state.pi&&state.pi.session)||{}).id||null,images:ui.attaches.map(a=>a.url)};renderChat();
+ try{const r=await piPost('/api/pi',body);let d={};try{d=await r.json()}catch{}if(r.status!==202)msg=d.error||'The prompt was not started.';else if($('prompt').value===raw){$('prompt').value='';ui.attaches=[];attachRender()}}catch(e){msg='No connection to PiBot.'}
+ ui.sending=false;if(msg){thrMsg(msg);ui.pendingPrompt=null}await refresh();scrollDown(true)}
+async function remember(){sndUnlock();if(runningNow()||!$('pi-write').checked)return;ui.sending=true;renderThreads(true);let msg='';
+ try{const r=await piPost('/api/pi/remember',{write:true});let d={};try{d=await r.json()}catch{}if(r.status!==202)msg=d.error||'Remember & Compact was not started.'}catch(e){msg='No connection to PiBot.'}
+ ui.sending=false;if(msg)thrMsg(msg);await refresh()}
+$('send').onclick=piSend;
+$('prompt').onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();piSend()}};
+$('stop').onclick=async()=>{try{await piPost('/api/pi/stop')}catch{}await refresh()};
+function threadFormClose(){$('thread-form').hidden=true;$('thread-name').value='';$('thread-form-msg').textContent=''}
+$('new-thread').onclick=()=>{if(runningNow()||!ui.project)return;const f=$('thread-form');if(!f.hidden){threadFormClose();return}f.hidden=false;$('thread-form-msg').textContent='';$('thread-name').focus()};
+$('thread-cancel').onclick=threadFormClose;
+$('thread-name').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();threadCreate()}if(e.key==='Escape'){e.preventDefault();threadFormClose()}};
+$('thread-create').onclick=()=>threadCreate();
+async function threadCreate(){if(runningNow()||!ui.project)return;const name=$('thread-name').value.trim();let msg='';
+ if(!name){$('thread-form-msg').textContent='Please enter a thread name.';return}
+ try{const r=await piPost('/api/pi/new',{title:name,folder:ui.project});let d={};try{d=await r.json()}catch{}
+  if(r.status!==200){msg=d.error||'The thread was not created.'}
+  else if(d.id){ui.history={items:[]};ui.historyId=d.id}
+ }catch(e){msg='No connection to PiBot.'}
+ if(msg){$('thread-form-msg').textContent=msg;return}
+ threadFormClose();ui.folder=ui.project;ui.folderTouched=true;
+ await thrLoad();await refresh();renderThreads(true);renderChat();$('prompt').focus()}
+$('project-rename').onclick=()=>{const f=(((state&&state.pi)||{}).folders||[]).find(x=>x.key===ui.project)||{};const box=$('project-rename-form');box.hidden=!box.hidden;$('project-action-msg').textContent='';if(!box.hidden){const i=$('project-new-title');i.value=f.label||'';i.focus();i.select()}};
+$('project-rename-save').onclick=projectRenameSave;
+$('project-rename-cancel').onclick=projectRenameClose;
+$('project-new-title').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();projectRenameSave()}if(e.key==='Escape'){e.preventDefault();projectRenameClose()}};
+$('project-delete').onclick=projectDelete;
+$('back-projects').onclick=()=>{threadFormClose();ui.project=null;$('folders').dataset.sig='';renderFolders((state&&state.pi)||{});renderThreads(true)};
+$('new-project').onclick=()=>{const f=$('project-form');f.hidden=!f.hidden;$('project-msg').textContent='';if(!f.hidden)$('project-title').focus()};
+$('project-cancel').onclick=()=>{$('project-form').hidden=true;$('project-msg').textContent=''};
+async function projectSave(){const title=$('project-title').value.trim(),path=$('project-path').value.trim();
+ if(!title){$('project-msg').textContent='Please enter a title.';return}
+ if(!path){$('project-msg').textContent='Please enter a path.';return}
+ try{const r=await piPost('/api/pi/folder/add',{path:path,title:title,must_exist:true});let d={};try{d=await r.json()}catch{}
+  if(r.status!==200){$('project-msg').textContent=d.error||'The project was not saved.';return}
+  $('project-form').hidden=true;$('project-title').value='';$('project-path').value='';thrMsg(d.message||'');
+  if(d.key){ui.project=d.key;ui.folder=d.key;ui.folderTouched=true}
+ }catch(e){$('project-msg').textContent='No connection to PiBot.'}
+ await refresh();$('folders').dataset.sig='';renderFolders((state&&state.pi)||{});renderThreads(true)}
+$('project-save').onclick=projectSave;
+$('project-path').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();projectSave()}};
+$('project-title').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('project-path').focus()}};
+$('pi-write').onchange=()=>{$('rights-note').textContent=$('pi-write').checked?'Pi may change files and run commands':'Read only: Pi can inspect files but cannot change them';renderThreads(true)};
+$('side-toggle').onclick=()=>{$('side').classList.toggle('closed')};
+
+const source=new EventSource('/api/events');source.onmessage=e=>{try{render(JSON.parse(e.data))}catch(x){}};
+sndButton();$('sound-toggle').onclick=()=>{sndUnlock();sndOn=!sndOn;try{localStorage.setItem('pibot-chime',sndOn?'on':'off')}catch(e){}sndButton();if(sndOn)sndTone('ok')};
+document.addEventListener('pointerdown',sndUnlock,{once:true});document.addEventListener('keydown',sndUnlock,{once:true});
+refresh();thrLoad();
+
+const pibotRestart={busy:false};
+function pibotRestartSync(){const b=$('pibot-restart');if(!b)return;const busyPi=runningNow();b.disabled=pibotRestart.busy||busyPi;b.title=busyPi?'Pi is working — restart after the current job finishes.':'Restart the PiBot server'}
+function pibotRestartMsg(msg,cls){const out=$('pibot-restart-msg');if(!out)return;out.textContent=msg;out.classList.remove('ok','error');if(cls)out.classList.add(cls)}
+async function pibotRestartClick(){const b=$('pibot-restart');if(!b||pibotRestart.busy)return;
+if(runningNow()){pibotRestartMsg('Pi is working — restart after the current job finishes.','error');pibotRestartSync();return}
+pibotRestart.busy=true;b.disabled=true;pibotRestartMsg('PiBot is restarting…');
+let rejected=false;try{const r=await piPost('/api/pibot/restart',{});let d={};try{d=await r.json()}catch(e){}
+if(r.status!==202){rejected=true;pibotRestartMsg(d.error||'Restart was not started.','error')}}catch(e){}
+if(rejected){pibotRestart.busy=false;pibotRestartSync();return}
+const began=Date.now();let sawDown=false;
+const poll=async()=>{let ok=false,data=null;try{const r=await fetch('/api/state',{cache:'no-store'});if(r.ok){data=await r.json();ok=true}}catch(e){}
+if(!ok)sawDown=true;
+if(ok&&sawDown){pibotRestart.busy=false;try{render(data)}catch(e){}pibotRestartMsg('PiBot restarted','ok');pibotRestartSync();return}
+if(Date.now()-began>20000){pibotRestart.busy=false;pibotRestartMsg(ok?'Restart was not detected. Please reload the page.':'PiBot is not responding yet. Please reload the page.','error');pibotRestartSync();return}
+setTimeout(poll,300)};
+setTimeout(poll,1200)}
+if($('pibot-restart')){$('pibot-restart').onclick=pibotRestartClick;pibotRestartSync()}
+</script>
+</body>
+</html>

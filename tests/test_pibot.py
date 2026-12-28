@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Focused stdlib tests for PiBot config, origin checks, routines, and APIs."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.client import HTTPConnection
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import server  # noqa: E402
+
+
+FAKE_PI = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+prompt = sys.stdin.read()
+args = sys.argv[1:]
+session_id = args[args.index("--session-id") + 1] if "--session-id" in args else ""
+session_dir = Path(args[args.index("--session-dir") + 1]) if "--session-dir" in args else None
+reply = "Hello from mock Pi"
+if session_dir and session_id:
+    session_dir.mkdir(parents=True, exist_ok=True)
+    match = None
+    for path in session_dir.glob("*_" + session_id + ".jsonl"):
+        match = path
+        break
+    if match is None:
+        match = session_dir / ("session_" + session_id + ".jsonl")
+        match.write_text(json.dumps({"type": "session", "id": session_id, "cwd": os.getcwd()}) + "\n", encoding="utf-8")
+    with match.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"type": "message", "message": {"role": "user", "content": prompt}}) + "\n")
+        handle.write(json.dumps({"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}}) + "\n")
+print(json.dumps({"type": "tool_execution_start", "toolName": "read", "args": {"path": "README.md"}}), flush=True)
+print(json.dumps({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "Hello"}}), flush=True)
+print(json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}}), flush=True)
+'''
+
+
+class FakeHeaders(dict):
+    def get_all(self, name):
+        value = self.get(name)
+        if value is None:
+            return None
+        if isinstance(value, list):
+            return value
+        return [value]
+
+
+class DummyHandler:
+    def __init__(self, headers, port):
+        self.headers = FakeHeaders(headers)
+        self.server = SimpleNamespace(server_address=("127.0.0.1", port))
+
+
+class PiBotTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name) / "data"
+        self.project = Path(self.tmp.name) / "project"
+        self.project.mkdir()
+        self.pi_bin = Path(self.tmp.name) / "pi"
+        self.pi_bin.write_text(FAKE_PI, encoding="utf-8")
+        self.pi_bin.chmod(0o755)
+        cfg = server.default_config()
+        cfg["data_dir"] = str(self.data)
+        cfg["pi_bin"] = str(self.pi_bin)
+        cfg["port"] = 8760
+        server.init_app(cfg, start_background=False, start_scheduler=False)
+        server.BOUND_HOSTS = {"127.0.0.1", "localhost"}
+        server.BOUND_PORT = 8760
+
+    def tearDown(self):
+        if server.PI:
+            server.PI._stop.set()
+            server.PI.stop()
+        self.tmp.cleanup()
+
+    def add_project(self):
+        status, answer = server.folder_add({
+            "path": str(self.project),
+            "title": "Demo",
+            "must_exist": True,
+        })
+        self.assertEqual(status, 200, answer)
+        return answer["key"]
+
+
+class ConfigTests(unittest.TestCase):
+    def test_defaults(self):
+        cfg = server.load_config(path=Path("/no/such/config.json"))
+        self.assertEqual(cfg["host"], "127.0.0.1")
+        self.assertEqual(cfg["port"], 8760)
+        self.assertFalse(cfg["tailscale"])
+        self.assertEqual(cfg["model"], "")
+
+    def test_file_and_cli_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps({
+                "host": "127.0.0.1",
+                "port": 9000,
+                "model": "local-model",
+                "provider": "ollama",
+                "data_dir": str(Path(tmp) / "runtime"),
+            }), encoding="utf-8")
+            cli = SimpleNamespace(host="127.0.0.1", port=9001, data_dir=None, pi_bin=None)
+            cfg = server.load_config(path, cli)
+            self.assertEqual(cfg["port"], 9001)
+            self.assertEqual(cfg["model"], "local-model")
+            self.assertEqual(cfg["provider"], "ollama")
+            self.assertTrue(cfg["data_dir"].endswith("runtime"))
+
+    def test_invalid_config_object(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text("[]", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                server.load_config(path)
+
+
+class OriginTests(unittest.TestCase):
+    def setUp(self):
+        server.BOUND_HOSTS = {"127.0.0.1", "localhost"}
+
+    def handler(self, **headers):
+        base = {
+            "Content-Type": "application/json",
+            "Host": "127.0.0.1:8760",
+            "Origin": "http://127.0.0.1:8760",
+            "Sec-Fetch-Site": "same-origin",
+        }
+        base.update(headers)
+        return DummyHandler(base, 8760)
+
+    def test_allows_same_origin(self):
+        self.assertTrue(server.origin_ok(self.handler()))
+
+    def test_rejects_wrong_origin(self):
+        self.assertFalse(server.origin_ok(self.handler(Origin="http://evil.example:8760")))
+
+    def test_rejects_missing_origin_without_fetch_site(self):
+        handler = self.handler()
+        del handler.headers["Origin"]
+        handler.headers["Sec-Fetch-Site"] = ""
+        self.assertFalse(server.origin_ok(handler))
+
+    def test_rejects_non_json(self):
+        self.assertFalse(server.origin_ok(self.handler(**{"Content-Type": "text/plain"})))
+
+    def test_rejects_wrong_host(self):
+        self.assertFalse(server.origin_ok(self.handler(Host="evil.example:8760")))
+
+
+class RoutineTests(PiBotTestCase):
+    def test_validation_defaults_to_read_only(self):
+        key = self.add_project()
+        clean, err = server.routine_clean({
+            "label": "Nightly",
+            "prompt": "Review the repo",
+            "schedule": "daily",
+            "time": "22:00",
+            "folder": key,
+        })
+        self.assertIsNone(err)
+        self.assertFalse(clean["allow_write"])
+        self.assertEqual(clean["schedule"], "daily")
+        self.assertTrue(clean["active"])
+
+    def test_rejects_bad_time_and_unknown_folder(self):
+        key = self.add_project()
+        clean, err = server.routine_clean({
+            "label": "Nightly",
+            "prompt": "Review",
+            "schedule": "daily",
+            "time": "25:00",
+            "folder": key,
+        })
+        self.assertIsNone(clean)
+        self.assertIn("HH:MM", err)
+        clean, err = server.routine_clean({
+            "label": "Nightly",
+            "prompt": "Review",
+            "schedule": "weekly",
+            "time": "08:30",
+            "weekday": 9,
+            "folder": key,
+        })
+        self.assertIsNone(clean)
+        clean, err = server.routine_clean({
+            "label": "Nightly",
+            "prompt": "Review",
+            "schedule": "daily",
+            "time": "08:30",
+            "folder": "missing",
+        })
+        self.assertEqual(err, "Unknown project.")
+
+    def test_daily_and_weekly_schedule(self):
+        monday = dt.datetime(2026, 12, 28, 10, 0, 0)  # Monday
+        daily = {"schedule": "daily", "time": "22:00"}
+        weekly = {"schedule": "weekly", "time": "09:15", "weekday": 0}
+        ts = server.routine_sched_ts(daily, monday)
+        self.assertEqual(dt.datetime.fromtimestamp(ts).hour, 22)
+        self.assertIsNotNone(server.routine_sched_ts(weekly, monday))
+        tuesday = dt.datetime(2026, 12, 29, 10, 0, 0)
+        self.assertIsNone(server.routine_sched_ts(weekly, tuesday))
+
+    def test_corrupt_routines_file_is_not_overwritten(self):
+        server.ROUTINES_FILE.write_text("{not json", encoding="utf-8")
+        status, answer = server.routines_api({"action": "save", "routine": {}})
+        self.assertEqual(status, 500)
+        self.assertIn("damaged", answer["error"])
+        self.assertEqual(server.ROUTINES_FILE.read_text(encoding="utf-8"), "{not json")
+        server.PI._routine_tick()
+        self.assertEqual(server.ROUTINES_FILE.read_text(encoding="utf-8"), "{not json")
+
+
+class ApiTests(PiBotTestCase):
+    def setUp(self):
+        super().setUp()
+        self.httpd = server.PiBotServer(("127.0.0.1", 0), server.Handler)
+        self.port = self.httpd.server_address[1]
+        server.BOUND_PORT = self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        super().tearDown()
+
+    def request(self, method, path, body=None, origin=True, content_type="application/json"):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        headers = {"Host": "127.0.0.1:%s" % self.port}
+        payload = None
+        if body is not None:
+            payload = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = content_type
+            headers["Content-Length"] = str(len(payload))
+        if origin:
+            headers["Origin"] = "http://127.0.0.1:%s" % self.port
+            headers["Sec-Fetch-Site"] = "same-origin"
+        conn.request(method, path, body=payload, headers=headers)
+        response = conn.getresponse()
+        raw = response.read()
+        conn.close()
+        data = None
+        if raw:
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except Exception:
+                data = raw
+        return response.status, data
+
+    def wait_idle(self, timeout=5):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not server.PI.running():
+                return
+            time.sleep(0.05)
+        self.fail("Pi job did not finish")
+
+    def test_ui_and_manifest(self):
+        status, body = self.request("GET", "/", origin=False)
+        self.assertEqual(status, 200)
+        self.assertIn(b"PiBot", body)
+        status, body = self.request("GET", "/pi.html", origin=False)
+        self.assertEqual(status, 200)
+        status, data = self.request("GET", "/manifest.webmanifest", origin=False)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["name"], "PiBot")
+        self.assertEqual(data["start_url"], "/")
+
+    def test_state_and_origin_protection(self):
+        status, data = self.request("GET", "/api/state", origin=False)
+        self.assertEqual(status, 200)
+        self.assertIn("pi", data)
+        status, data = self.request("POST", "/api/pi/folder/add", {"path": str(self.project), "title": "Demo"}, origin=False)
+        self.assertEqual(status, 403)
+        self.assertIn("not allowed", data["error"])
+
+    def test_project_thread_and_prompt_flow(self):
+        status, data = self.request("POST", "/api/pi/folder/add", {
+            "path": str(self.project), "title": "Demo", "must_exist": True,
+        })
+        self.assertEqual(status, 200, data)
+        key = data["key"]
+        status, data = self.request("POST", "/api/pi/new", {"title": "First thread", "folder": key})
+        self.assertEqual(status, 200, data)
+        thread_id = data["id"]
+        status, data = self.request("GET", "/api/pi/threads", origin=False)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["threads"][0]["id"], thread_id)
+        status, data = self.request("POST", "/api/pi", {
+            "prompt": "Say hello", "folder": key, "write": False,
+        })
+        self.assertEqual(status, 202, data)
+        self.wait_idle()
+        snap = server.snapshot()["pi"]
+        self.assertEqual(snap["job"]["result"], "ok")
+        self.assertIn("Hello from mock Pi", snap["text"])
+        status, data = self.request("POST", "/api/pi/thread/rename", {"id": thread_id, "title": "Renamed"})
+        self.assertEqual(status, 200)
+        status, data = self.request("POST", "/api/pi/thread/open", {"id": thread_id})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["title"], "Renamed")
+        status, data = self.request("POST", "/api/pi/thread/history", {"id": thread_id})
+        self.assertEqual(status, 200, data)
+        texts = [item.get("text") for item in data.get("items") or []]
+        self.assertTrue(any("Say hello" in (text or "") for text in texts))
+        self.assertTrue(any("Hello from mock Pi" in (text or "") for text in texts))
+
+    def test_routine_run_returns_202(self):
+        key = self.add_project()
+        status, data = self.request("POST", "/api/pi/routines", {
+            "action": "save",
+            "routine": {
+                "label": "Review",
+                "prompt": "Summarize the project",
+                "schedule": "daily",
+                "time": "07:00",
+                "folder": key,
+                "active": True,
+                "allow_write": False,
+            },
+        })
+        self.assertEqual(status, 200, data)
+        routine_key = data["routine"]["key"]
+        self.assertFalse(data["routine"]["allow_write"])
+        status, data = self.request("POST", "/api/pi/routines", {"action": "run", "key": routine_key})
+        self.assertEqual(status, 202, data)
+        self.wait_idle()
+        status, data = self.request("POST", "/api/pi/routines", {"action": "toggle", "key": routine_key})
+        self.assertEqual(status, 200)
+        self.assertFalse(data["routine"]["active"])
+        status, data = self.request("POST", "/api/pi/routines", {"action": "delete", "key": routine_key})
+        self.assertEqual(status, 200)
+
+    def test_stop_endpoint(self):
+        status, data = self.request("POST", "/api/pi/stop", {})
+        self.assertEqual(status, 200)
+        self.assertIn("stopped", data)
+
+
+if __name__ == "__main__":
+    unittest.main()
