@@ -64,6 +64,7 @@ select,input[type=text],input[type=time],textarea{background:var(--panel2);borde
 .thread{border:1px solid #ffffff0b;border-radius:10px;padding:7px 9px;background:#ffffff04}
 .routine-plan{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .thread.todo-done{opacity:.62}
+.unread-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--amber);box-shadow:0 0 6px var(--amber);margin-right:6px;flex:0 0 7px;vertical-align:middle}
 .thread.current{background:linear-gradient(90deg,#55f2ad26,#5cd9e80d);box-shadow:inset 3px 0 0 var(--green)}
 .thread-title{display:block;width:100%;text-align:left;background:none;border:0;padding:0;min-height:0;font-size:13px;word-break:break-word}
 .thread.current .thread-title{color:var(--green);font-weight:700}
@@ -342,20 +343,22 @@ function renderFolders(p){const box=$('folders');const folders=p.folders||[];
  renderProjectInfo(folders,dash);
  box.classList.toggle('dash',dash);
  const counts={};ui.threads.forEach(t=>{counts[t.folder]=(counts[t.folder]||0)+1});
- const sig=JSON.stringify([folders,ui.project,counts]);if(box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
+ const unread=p.unread||{};
+ const sig=JSON.stringify([folders,ui.project,counts,unread]);if(box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
  if(dash&&!folders.length){const e=document.createElement('div');e.className='empty';e.textContent='No projects yet. Add a folder with + Project.';box.appendChild(e)}
- folders.filter(f=>dash||f.key===ui.project).forEach(f=>{const b=document.createElement('button');b.type='button';b.className='folder'+(dash?' card':' on');const n=document.createElement('span');n.textContent=f.label;const c=document.createElement('small');c.textContent=(counts[f.key]||0)+' thread'+((counts[f.key]||0)===1?'':'s');b.append(n,c);if(f.path)b.title=f.path;
+ folders.filter(f=>dash||f.key===ui.project).forEach(f=>{const b=document.createElement('button');b.type='button';b.className='folder'+(dash?' card':' on');const unreadN=(unread[f.key]||[]).length;const n=document.createElement('span');if(unreadN){const dot=document.createElement('i');dot.className='unread-dot';dot.title=unreadN+' unread';n.appendChild(dot)}n.appendChild(document.createTextNode(f.label));const c=document.createElement('small');c.textContent=(counts[f.key]||0)+' thread'+((counts[f.key]||0)===1?'':'s')+(unreadN>1?' · '+unreadN+' new':'');if(unreadN>1)c.title=unreadN+' unread';b.append(n,c);if(f.path)b.title=f.path;
   b.onclick=()=>{if(ui.project===f.key)return;ui.project=f.key;ui.folder=f.key;ui.folderTouched=true;box.dataset.sig='';renderFolders((state&&state.pi)||{});renderThreads(true)};box.appendChild(b)})}
 
 async function thrLoad(){if(ui.threadsLoading)return;ui.threadsLoading=true;try{const r=await fetch('/api/pi/threads');if(r.ok){const d=await r.json();ui.threads=Array.isArray(d.threads)?d.threads:[];if(state)renderFolders(state.pi||{});renderThreads(true)}}catch(e){}ui.threadsLoading=false}
 
 function renderThreads(force){const list=$('threads');const p=(state&&state.pi)||{};const running=runningNow();const cur=p.session&&p.session.id;
  const items=ui.threads.filter(t=>t.folder===ui.folder);
- const sig=JSON.stringify([items.map(t=>[t.id,t.title,t.updated,t.turns,t.fill,t.compressed_count]),cur,running,ui.folder,ui.renameId,$('pi-write').checked]);if(!force&&list.dataset.sig===sig)return;list.dataset.sig=sig;const top=list.scrollTop;list.textContent='';
+ const unreadIds=((p.unread||{})[ui.folder]||[]);
+ const sig=JSON.stringify([items.map(t=>[t.id,t.title,t.updated,t.turns,t.fill,t.compressed_count]),cur,running,ui.folder,ui.renameId,$('pi-write').checked,unreadIds]);if(!force&&list.dataset.sig===sig)return;list.dataset.sig=sig;const top=list.scrollTop;list.textContent='';
  const f=(p.folders||[]).find(x=>x.key===ui.folder);$('threads-head').textContent='Threads'+(f?' · '+f.label:'')+' ('+items.length+')';
  if(!items.length){const e=document.createElement('div');e.className='empty';e.textContent='No saved threads in this project yet.';list.appendChild(e)}
  items.forEach(t=>{const row=document.createElement('div');row.className='thread'+(t.id===cur?' current':'');
-  const b=document.createElement('button');b.type='button';b.className='thread-title';b.textContent=t.title+(t.id===cur?' (open)':'');b.disabled=running;b.onclick=()=>thrOpen(t.id);
+  const b=document.createElement('button');b.type='button';b.className='thread-title';if(unreadIds.indexOf(t.id)>=0){const dot=document.createElement('i');dot.className='unread-dot';dot.title='Unread';b.appendChild(dot)}b.appendChild(document.createTextNode(t.title+(t.id===cur?' (open)':'')));b.disabled=running;b.onclick=()=>thrOpen(t.id);
   const meta=document.createElement('div');meta.className='thread-meta';const d=document.createElement('span');d.textContent=thrDate(t.updated)+' · '+t.turns+' prompt'+(t.turns===1?'':'s');meta.appendChild(d);const cb=compBadge(t);if(cb)meta.appendChild(cb);meta.appendChild(piFillEl(t.fill));
   row.append(b,meta);
   if(t.id===cur){const a=document.createElement('div');a.className='thread-actions';

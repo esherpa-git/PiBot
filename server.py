@@ -74,11 +74,13 @@ PROJECTS_FILE = DATA_DIR / "projects.json"
 TITLES_FILE = DATA_DIR / "thread-titles.json"
 ROUTINES_FILE = DATA_DIR / "routines.json"
 TODOS_FILE = DATA_DIR / "todos.json"
+UNREAD_FILE = DATA_DIR / "unread.json"
 PI_AGENT_DIR = Path.home() / ".pi" / "agent"
 PROJECTS_LOCK = threading.RLock()
 TITLES_LOCK = threading.RLock()
 ROUTINES_LOCK = threading.RLock()
 TODOS_LOCK = threading.RLock()
+UNREAD_LOCK = threading.RLock()
 TODO_TEXT_MAX = 4000
 TODO_TITLE_MAX = 60
 TODO_CREATE_PROMPT = (
@@ -192,7 +194,7 @@ def load_config(path=None, cli=None):
 
 
 def apply_config(cfg):
-    global CONFIG, DATA_DIR, SESSION_DIR, PROJECTS_FILE, TITLES_FILE, ROUTINES_FILE, TODOS_FILE
+    global CONFIG, DATA_DIR, SESSION_DIR, PROJECTS_FILE, TITLES_FILE, ROUTINES_FILE, TODOS_FILE, UNREAD_FILE
     CONFIG = dict(cfg)
     DATA_DIR = Path(cfg["data_dir"])
     SESSION_DIR = DATA_DIR / "sessions"
@@ -200,6 +202,7 @@ def apply_config(cfg):
     TITLES_FILE = DATA_DIR / "thread-titles.json"
     ROUTINES_FILE = DATA_DIR / "routines.json"
     TODOS_FILE = DATA_DIR / "todos.json"
+    UNREAD_FILE = DATA_DIR / "unread.json"
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     SESSION_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -1499,6 +1502,85 @@ def thread_history(data):
                  "model": info["model"], "items": info["items"], "turns": info["turns"]}
 
 
+def load_unread():
+    """Return {folder_key: [thread_id, ...]}. Missing or invalid files count as empty."""
+    try:
+        data = json.loads(UNREAD_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for folder, ids in data.items():
+        if not isinstance(folder, str) or not isinstance(ids, list):
+            continue
+        clean = []
+        for tid in ids:
+            if isinstance(tid, str) and tid and tid not in clean:
+                clean.append(tid)
+        if clean:
+            out[folder] = clean
+    return out
+
+
+def save_unread(data):
+    UNREAD_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = UNREAD_FILE.with_name(UNREAD_FILE.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(str(tmp), str(UNREAD_FILE))
+
+
+def mark_unread(folder, thread_id):
+    """Mark a thread unread. Failures are logged and never raised to the job."""
+    try:
+        if not isinstance(folder, str) or not folder or not isinstance(thread_id, str) or not thread_id:
+            return
+        with UNREAD_LOCK:
+            data = load_unread()
+            ids = list(data.get(folder) or [])
+            if thread_id not in ids:
+                ids.append(thread_id)
+            data[folder] = ids
+            save_unread(data)
+    except Exception as exc:
+        log("Could not mark thread unread: " + repr(exc))
+
+
+def clear_unread(thread_id, folder=None):
+    """Clear one thread's unread mark. Failures are logged and never raised."""
+    try:
+        if not isinstance(thread_id, str) or not thread_id:
+            return
+        with UNREAD_LOCK:
+            data = load_unread()
+            changed = False
+            folders = [folder] if isinstance(folder, str) and folder in data else list(data)
+            for key in folders:
+                ids = [tid for tid in data.get(key) or [] if tid != thread_id]
+                if ids != (data.get(key) or []):
+                    changed = True
+                if ids:
+                    data[key] = ids
+                elif key in data:
+                    data.pop(key, None)
+                    changed = True
+            if changed:
+                save_unread(data)
+    except Exception as exc:
+        log("Could not clear unread mark: " + repr(exc))
+
+
+def unread_for_state(active_id=None):
+    """Unread map for the UI, dropping IDs whose session file is gone."""
+    files = thread_files()
+    out = {}
+    for folder, ids in load_unread().items():
+        kept = [tid for tid in ids if tid in files or tid == active_id]
+        if kept:
+            out[folder] = kept
+    return out
+
+
 def thread_open(data):
     tid = data.get("id") if isinstance(data, dict) else None
     path = check_thread_id(tid)
@@ -1517,6 +1599,7 @@ def thread_open(data):
         PI.steps = []
         PI.text = ""
         PI.job = None
+    clear_unread(tid, key)
     titles = titles_load()
     title = titles.get(tid) if isinstance(titles.get(tid), str) and titles.get(tid).strip() else (short_text(info["first"]) or "(untitled)")
     return 200, {"ok": True, "id": tid, "title": title, "folder": key, "folder_label": project_label(key),
@@ -1560,6 +1643,7 @@ def thread_delete(data):
     with PI.lock:
         if PI.session and PI.session.get("id") == tid:
             PI.session["missing"] = True
+    clear_unread(tid)
     return 200, {"ok": True}
 
 
@@ -1666,6 +1750,7 @@ class PiRunner:
             "routines_error": damaged,
             "todos": load_todos() if todos_check() is None else [],
             "todos_error": todos_check(),
+            "unread": unread_for_state(sess.get("id") if sess else None),
             "queue": queued,
             "queue_failures": failures,
             "model": model,
@@ -2166,6 +2251,7 @@ class PiRunner:
         except Exception:
             pass
         routine_update(routine.get("key"), last_run=now(), last_status="started")
+        mark_unread(folder, sess["id"])
         return 202, {"started": True, "job_id": self.seq, "session": sess["id"], "model": desc}, "ok"
 
     def _start_proc(self, args, path, prompt=None):
@@ -2371,6 +2457,8 @@ class PiRunner:
                                 self.job["message"] = "ToDo created: " + short_text(title or text, 60)
                             except Exception:
                                 self.job.update(result="error", message="The ToDo could not be saved.")
+                if self.job.get("result") == "ok" and self.job.get("kind") != "remember":
+                    mark_unread(self.job.get("folder"), self.job.get("session"))
             self.proc = None
         self._dispatch_queued()
 
@@ -2399,6 +2487,8 @@ class PiRunner:
             self.job.update(running=False, result="stopped" if result == "stopped" else ("error" if result == "error" else "ok"),
                             message=final, activity="", finished=now(), phase="done")
             self.text = head + "\n\n" + message
+            if self.job.get("result") == "ok":
+                mark_unread(self.job.get("folder"), self.job.get("session"))
         self._dispatch_queued()
 
     def _event(self, event):
