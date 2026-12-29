@@ -18,6 +18,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -72,10 +73,24 @@ SESSION_DIR = DATA_DIR / "sessions"
 PROJECTS_FILE = DATA_DIR / "projects.json"
 TITLES_FILE = DATA_DIR / "thread-titles.json"
 ROUTINES_FILE = DATA_DIR / "routines.json"
+TODOS_FILE = DATA_DIR / "todos.json"
 PI_AGENT_DIR = Path.home() / ".pi" / "agent"
 PROJECTS_LOCK = threading.RLock()
 TITLES_LOCK = threading.RLock()
 ROUTINES_LOCK = threading.RLock()
+TODOS_LOCK = threading.RLock()
+TODO_TEXT_MAX = 4000
+TODO_TITLE_MAX = 60
+TODO_CREATE_PROMPT = (
+    "Create a ToDo for me. Summarize the ENTIRE conversation in this thread so that a Pi "
+    "running this ToDo later, with no other context, knows everything important: the exact task, "
+    "decisions and notes, constraints, file paths, names, and results that were mentioned. "
+    "Reply in exactly this format, with no lines before or after:\n"
+    "TITLE: <2 to 4 words saying what this is about>\n"
+    "TEXT:\n"
+    "<the ToDo text, addressed to the Pi that will run it, in full sentences or short bullets, "
+    "at most 1500 characters>"
+)
 FILL_CACHE = {}
 BOUND_HOSTS = set()
 BOUND_PORT = DEFAULT_PORT
@@ -177,13 +192,14 @@ def load_config(path=None, cli=None):
 
 
 def apply_config(cfg):
-    global CONFIG, DATA_DIR, SESSION_DIR, PROJECTS_FILE, TITLES_FILE, ROUTINES_FILE
+    global CONFIG, DATA_DIR, SESSION_DIR, PROJECTS_FILE, TITLES_FILE, ROUTINES_FILE, TODOS_FILE
     CONFIG = dict(cfg)
     DATA_DIR = Path(cfg["data_dir"])
     SESSION_DIR = DATA_DIR / "sessions"
     PROJECTS_FILE = DATA_DIR / "projects.json"
     TITLES_FILE = DATA_DIR / "thread-titles.json"
     ROUTINES_FILE = DATA_DIR / "routines.json"
+    TODOS_FILE = DATA_DIR / "todos.json"
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     SESSION_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -690,6 +706,171 @@ def routine_sched_ts(routine, when=None):
         except Exception:
             return None
     return day.replace(hour=int(match.group(1)), minute=int(match.group(2)), second=0, microsecond=0).timestamp()
+
+
+def todos_check():
+    try:
+        text = TODOS_FILE.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        return "todos.json could not be read (%s). The file was left unchanged." % exc
+    try:
+        data = json.loads(text)
+    except Exception:
+        return "todos.json is damaged (invalid JSON). The file was not overwritten."
+    if not isinstance(data, list):
+        return "todos.json is damaged (expected a list). The file was not overwritten."
+    return None
+
+
+def load_todos():
+    try:
+        data = json.loads(TODOS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, dict) and isinstance(item.get("key"), str)]
+
+
+def save_todos(todos):
+    """Atomic write with a unique temp file, mode 600. Caller holds TODOS_LOCK."""
+    TODOS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=TODOS_FILE.name + ".", suffix=".tmp", dir=str(TODOS_FILE.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(todos, ensure_ascii=False, indent=1))
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, str(TODOS_FILE))
+        os.chmod(TODOS_FILE, 0o600)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
+        raise
+
+
+def todo_split(raw):
+    raw = str(raw or "").strip()
+    title = ""
+    match = re.search(r"(?im)^[ \t]*TITLE[ \t]*:[ \t]*(.+?)[ \t]*$", raw)
+    if match:
+        title = match.group(1).strip()
+    text = raw
+    match_text = re.search(r"(?im)^[ \t]*TEXT[ \t]*:[ \t]*(.*)$", raw)
+    if match_text:
+        text = raw[match_text.end():].strip()
+    elif match:
+        text = (raw[:match.start()] + raw[match.end():]).strip()
+    if not title:
+        first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+        title = short_text(first, TODO_TITLE_MAX).rstrip("…")
+    return title[:TODO_TITLE_MAX].strip(), text
+
+
+def todo_update(key, **fields):
+    if not key:
+        return
+    with TODOS_LOCK:
+        if todos_check() is not None:
+            log("ToDo update skipped because todos.json is damaged.")
+            return
+        todos = load_todos()
+        for item in todos:
+            if item.get("key") == key:
+                item.update(fields)
+                break
+        else:
+            return
+        try:
+            save_todos(todos)
+        except Exception as exc:
+            log("Could not save ToDo status: " + repr(exc))
+
+
+def find_todo(key):
+    for item in load_todos():
+        if item.get("key") == key:
+            return item
+    return None
+
+
+def todos_api(data):
+    if not isinstance(data, dict):
+        return 400, {"error": "Invalid request"}
+    action = data.get("action")
+    if action == "create":
+        return PI.todo_create()
+    if action == "run":
+        write = data.get("write", False)
+        if not isinstance(write, bool):
+            return 400, {"error": "Invalid permissions"}
+        with TODOS_LOCK:
+            damaged = todos_check()
+        if damaged:
+            return 500, {"error": damaged}
+        return PI.todo_run(data.get("key"), write)
+    if action not in ("add", "rename", "delete"):
+        return 400, {"error": "Unknown action."}
+    with TODOS_LOCK:
+        damaged = todos_check()
+        if damaged:
+            return 500, {"error": damaged}
+        todos = load_todos()
+        if action == "add":
+            text = str(data.get("text") or "").strip()
+            if not text:
+                return 400, {"error": "The ToDo text is empty."}
+            if len(text) > TODO_TEXT_MAX:
+                return 400, {"error": "The ToDo text is too long (at most %s characters)." % TODO_TEXT_MAX}
+            title = str(data.get("title") or "").strip()[:TODO_TITLE_MAX]
+            folder = data.get("folder")
+            if not isinstance(folder, str) or folder not in all_projects():
+                return 400, {"error": "Unknown project."}
+            thread = str(data.get("thread") or "").strip()[:80] or None
+            todo = {
+                "key": uuid.uuid4().hex[:16],
+                "title": title or short_text(text, TODO_TITLE_MAX).rstrip("…"),
+                "text": text,
+                "folder": folder,
+                "thread": thread,
+                "created": now(),
+                "status": "open",
+                "completed": None,
+            }
+            todos.append(todo)
+            try:
+                save_todos(todos)
+            except Exception:
+                return 500, {"error": "The ToDo could not be saved."}
+            return 200, {"ok": True, "todo": todo}
+        key = data.get("key")
+        target = None
+        for item in todos:
+            if item.get("key") == key:
+                target = item
+                break
+        if target is None:
+            return 404, {"error": "Unknown ToDo."}
+        if action == "rename":
+            title = str(data.get("title") or "").strip()
+            if not title:
+                return 400, {"error": "The title must not be empty."}
+            if len(title) > TODO_TITLE_MAX:
+                return 400, {"error": "The title is too long (at most %s characters)." % TODO_TITLE_MAX}
+            target["title"] = title
+            try:
+                save_todos(todos)
+            except Exception:
+                return 500, {"error": "The title could not be saved."}
+            return 200, {"ok": True, "todo": target}
+        try:
+            save_todos([item for item in todos if item.get("key") != key])
+        except Exception:
+            return 500, {"error": "The ToDo could not be deleted."}
+        return 200, {"ok": True}
 
 
 def routines_api(data):
@@ -1432,6 +1613,8 @@ class PiRunner:
         self.output_size = 0
         self._routine_prev = None
         self._routine_key = None
+        self._todo_prev = None
+        self._todo_key = None
         self.queue = []
         self.qseq = 0
         self.queue_failures = []
@@ -1449,8 +1632,11 @@ class PiRunner:
             for item in self.queue:
                 entry = {"qid": item.get("qid"), "kind": item.get("kind"), "queued": item.get("queued"),
                          "folder": item.get("folder")}
-                if item.get("kind") == "routine":
+                if item.get("kind") in ("routine", "todo"):
                     entry["label"] = item.get("label") or ""
+                    if item.get("kind") == "todo":
+                        entry["todo_key"] = item.get("todo_key")
+                        entry["write"] = bool(item.get("write"))
                 else:
                     entry["label"] = str(item.get("prompt") or "")[:160]
                     entry["write"] = bool(item.get("write"))
@@ -1478,6 +1664,8 @@ class PiRunner:
             "folders": project_list(sess.get("folder") if sess else None),
             "routines": load_routines() if damaged is None else [],
             "routines_error": damaged,
+            "todos": load_todos() if todos_check() is None else [],
+            "todos_error": todos_check(),
             "queue": queued,
             "queue_failures": failures,
             "model": model,
@@ -1551,6 +1739,9 @@ class PiRunner:
                 if item.get("kind") == "routine":
                     self._dispatch_routine(item)
                     continue
+                if item.get("kind") == "todo":
+                    self._dispatch_todo(item)
+                    continue
                 status, answer = self._start_item(item.get("prompt") or "", item.get("images") or [],
                                                   item.get("folder"), bool(item.get("write")), bool(item.get("new")))
                 if status != 202:
@@ -1574,6 +1765,168 @@ class PiRunner:
                 routine_update(key, last_run=now(), last_status=status_text)
             except Exception as exc:
                 log("Could not record skipped routine: " + repr(exc))
+
+    def _todo_busy_locked(self, key):
+        if self.job and self.job.get("running") and self.job.get("kind") == "todo" and self.job.get("todo") == key:
+            return "running"
+        for item in self.queue:
+            if item.get("kind") == "todo" and item.get("todo_key") == key:
+                return "queued"
+        return None
+
+    def todo_run(self, key, write=False):
+        with TODOS_LOCK:
+            todo = find_todo(key)
+        if todo is None:
+            return 404, {"error": "Unknown ToDo."}
+        if not self.lock.acquire(blocking=False):
+            return self._enqueue_todo_locked_retry(todo, write)
+        try:
+            with TODOS_LOCK:
+                todo = find_todo(key)
+            if todo is None:
+                return 404, {"error": "Unknown ToDo."}
+            if todo.get("status") == "done":
+                return 409, {"error": "This ToDo has already been run."}
+            state = self._todo_busy_locked(key)
+            if state == "running":
+                return 409, {"error": "This ToDo is already running."}
+            if state == "queued":
+                return 202, {"queued": True, "message": "This ToDo is already queued."}
+            if self.job and self.job.get("running"):
+                return self._enqueue_todo_held(todo, write)
+            status, answer, _reason = self._start_todo_go(todo, write)
+            return status, answer
+        finally:
+            self.lock.release()
+
+    def _enqueue_todo_locked_retry(self, todo, write):
+        if not self.lock.acquire(timeout=2):
+            return 409, {"error": "Pi is busy. Try Run now again in a moment."}
+        try:
+            with TODOS_LOCK:
+                current = find_todo(todo.get("key"))
+            if current is None:
+                return 404, {"error": "Unknown ToDo."}
+            if current.get("status") == "done":
+                return 409, {"error": "This ToDo has already been run."}
+            state = self._todo_busy_locked(current.get("key"))
+            if state == "running":
+                return 409, {"error": "This ToDo is already running."}
+            if state == "queued":
+                return 202, {"queued": True, "message": "This ToDo is already queued."}
+            if self.job and self.job.get("running"):
+                return self._enqueue_todo_held(current, write)
+            status, answer, _reason = self._start_todo_go(current, write)
+            return status, answer
+        finally:
+            self.lock.release()
+
+    def _enqueue_todo_held(self, todo, write):
+        folder = todo.get("folder")
+        if folder not in all_projects():
+            return 409, {"error": "The project for this ToDo is not configured."}
+        self.qseq += 1
+        label = str(todo.get("title") or short_text(todo.get("text") or "", 60))
+        self.queue.append({
+            "qid": self.qseq, "kind": "todo", "todo_key": todo.get("key"),
+            "label": label[:TODO_TITLE_MAX], "folder": folder, "write": bool(write), "queued": now(),
+        })
+        return 202, {"queued": True, "qid": self.qseq}
+
+    def _dispatch_todo(self, item):
+        key = item.get("todo_key")
+        with TODOS_LOCK:
+            todo = find_todo(key)
+        if todo is None or todo.get("status") == "done":
+            return
+        status, answer, _reason = self._start_todo_go(todo, bool(item.get("write")))
+        if status != 202:
+            self._queue_fail(item, (answer or {}).get("error") or "The ToDo could not be started.")
+
+    def _start_todo_go(self, todo, write=False):
+        model, desc = selected_model()
+        folders = all_projects()
+        folder = todo.get("folder")
+        if folder not in folders:
+            return 409, {"error": "The project for this ToDo is not configured."}, "no_folder"
+        path = folders[folder][1]
+        if not path.is_dir():
+            return 409, {"error": "The folder " + folders[folder][0] + " is missing."}, "no_folder"
+        prompt = str(todo.get("text") or "")
+        short = str(todo.get("title") or "").strip() or short_text(prompt, 60)
+        sess = {"id": "pibot-" + uuid.uuid4().hex[:16], "folder": folder, "model": model, "turns": 0}
+        try:
+            proc = subprocess.Popen(pi_command(sess["id"], write), cwd=str(path), stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                                    close_fds=True, env=pi_env())
+        except Exception as exc:
+            return 500, {"error": pibot_check.format_run_error("Pi could not be started.", str(exc))}, "start"
+        self.proc = proc
+        self.seq += 1
+        self.steps = []
+        self.text = ""
+        self.output_size = 0
+        self._todo_prev = self.session
+        self._todo_key = todo.get("key")
+        self.session = sess
+        try:
+            with TITLES_LOCK:
+                titles = titles_load()
+                titles[sess["id"]] = "ToDo: " + short[:60] + " · " + time.strftime("%Y-%m-%d %H:%M")
+                titles_save(titles)
+        except Exception as exc:
+            log("Could not save ToDo thread title: " + repr(exc))
+        self.job = {"id": self.seq, "running": True, "folder": folder, "model": model, "model_label": desc,
+                    "write": write, "session": sess["id"], "started": now(), "result": None, "message": "",
+                    "activity": "ToDo “" + short + "” is running…", "kind": "todo",
+                    "todo": todo.get("key"), "prompt": prompt[:2000]}
+        threading.Thread(target=self._read, args=(proc, self.seq), daemon=True).start()
+        try:
+            proc.stdin.write(prompt.encode("utf-8"))
+            proc.stdin.close()
+        except Exception:
+            pass
+        return 202, {"started": True, "job_id": self.seq, "session": sess["id"], "model": desc}, "ok"
+
+    def todo_create(self):
+        if not self.lock.acquire(blocking=False):
+            return 409, {"error": "Pi is already working on a job."}
+        try:
+            if self.job and self.job.get("running"):
+                return 409, {"error": "Pi is already working on a job."}
+            sess = self.session
+            if not sess or sess.get("missing") or sess["id"] not in thread_files():
+                return 409, {"error": "No thread is open. Open the thread whose chat should become a ToDo."}
+            model, desc = selected_model()
+            folder = sess.get("folder")
+            folders = all_projects()
+            if folder not in folders:
+                return 409, {"error": "The project for this thread is not configured."}
+            path = folders[folder][1]
+            if not path.is_dir():
+                return 409, {"error": "The folder " + folders[folder][0] + " is missing."}
+            try:
+                args = pi_command(sess["id"], False)
+            except Exception as exc:
+                return 500, {"error": pibot_check.format_run_error("Pi could not be started.", str(exc))}
+            status, err = self._start_proc(args, path, TODO_CREATE_PROMPT)
+            if status != 202:
+                return status, err
+            proc = err
+            self.seq += 1
+            self.steps = []
+            self.text = ""
+            self.output_size = 0
+            sess["model"] = model
+            self.job = {"id": self.seq, "running": True, "folder": folder, "model": model, "model_label": desc,
+                        "write": False, "session": sess["id"], "started": now(), "result": None, "message": "",
+                        "activity": "Pi is creating a ToDo from this chat…",
+                        "kind": "todo_create", "prompt": TODO_CREATE_PROMPT}
+            threading.Thread(target=self._read, args=(proc, self.seq), daemon=True).start()
+            return 202, {"started": True, "job_id": self.seq, "session": sess["id"], "model": desc}
+        finally:
+            self.lock.release()
 
     def request(self, data):
         if not isinstance(data, dict):
@@ -1981,6 +2334,43 @@ class PiRunner:
                         self.session = self._routine_prev
                     self._routine_prev = None
                     self._routine_key = None
+                if self.job.get("kind") == "todo":
+                    if self.job.get("result") == "ok":
+                        todo_update(self.job.get("todo"), status="done", completed=self.job.get("finished") or now())
+                    elif self.job.get("result") == "error":
+                        message = self.job.get("message") or "The ToDo run failed."
+                        if "remains open" not in message:
+                            self.job["message"] = message + " The ToDo remains open."
+                    if self._todo_key and self.session and self.session.get("id") == self.job.get("session"):
+                        self.session = self._todo_prev
+                    self._todo_prev = None
+                    self._todo_key = None
+                if self.job.get("kind") == "todo_create":
+                    if self.job.get("result") == "ok":
+                        title, text = todo_split(self.text)
+                        if not text:
+                            self.job.update(result="error", message="Pi did not return a ToDo summary.")
+                        elif todos_check() is not None:
+                            self.job.update(result="error", message=todos_check())
+                        else:
+                            sess = self.session or {}
+                            try:
+                                with TODOS_LOCK:
+                                    todos = load_todos()
+                                    todos.append({
+                                        "key": uuid.uuid4().hex[:16],
+                                        "title": title,
+                                        "text": text[:TODO_TEXT_MAX],
+                                        "folder": sess.get("folder") or self.job.get("folder"),
+                                        "thread": sess.get("id"),
+                                        "created": now(),
+                                        "status": "open",
+                                        "completed": None,
+                                    })
+                                    save_todos(todos)
+                                self.job["message"] = "ToDo created: " + short_text(title or text, 60)
+                            except Exception:
+                                self.job.update(result="error", message="The ToDo could not be saved.")
             self.proc = None
         self._dispatch_queued()
 
@@ -2259,7 +2649,7 @@ class Handler(BaseHTTPRequestHandler):
             status, answer = mapping[path](data)
             self.json_response(answer, status)
             return
-        if path in ("/api/pi", "/api/pi/stop", "/api/pi/new", "/api/pi/remember", "/api/pi/routines"):
+        if path in ("/api/pi", "/api/pi/stop", "/api/pi/new", "/api/pi/remember", "/api/pi/routines", "/api/pi/todos"):
             if not origin_ok(self):
                 self.json_response({"error": "This request is not allowed"}, 403)
                 return
@@ -2273,6 +2663,15 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_response({"error": "Invalid request"}, 400)
                     return
                 status, answer = PI.remember(data)
+                self.json_response(answer, status)
+                return
+            if path == "/api/pi/todos":
+                try:
+                    data = self.read_json()
+                except Exception:
+                    self.json_response({"error": "Invalid request"}, 400)
+                    return
+                status, answer = todos_api(data)
                 self.json_response(answer, status)
                 return
             if path == "/api/pi/routines":

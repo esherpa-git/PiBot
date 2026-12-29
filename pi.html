@@ -63,6 +63,7 @@ select,input[type=text],input[type=time],textarea{background:var(--panel2);borde
 .threads[hidden]{display:none}
 .thread{border:1px solid #ffffff0b;border-radius:10px;padding:7px 9px;background:#ffffff04}
 .routine-plan{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.thread.todo-done{opacity:.62}
 .thread.current{background:linear-gradient(90deg,#55f2ad26,#5cd9e80d);box-shadow:inset 3px 0 0 var(--green)}
 .thread-title{display:block;width:100%;text-align:left;background:none;border:0;padding:0;min-height:0;font-size:13px;word-break:break-word}
 .thread.current .thread-title{color:var(--green);font-weight:700}
@@ -219,6 +220,9 @@ details.tools pre{margin:0;padding:6px 12px 10px;white-space:pre-wrap;word-break
     </div>
     <button type="button" class="apps-toggle" id="routines-toggle" hidden aria-expanded="false">▸ Routines</button>
     <div class="threads" id="routines"></div>
+    <div class="side-head" id="todo-row" hidden><button type="button" class="secondary" id="todo-add" title="Pi reads the open chat and creates a ToDo you can run later.">+ ToDo</button></div>
+    <button type="button" class="apps-toggle" id="todos-toggle" hidden aria-expanded="false">▸ ToDos</button>
+    <div class="threads" id="todos"></div>
   </aside>
   <section class="chat">
     <div class="chat-head" id="chat-head">new conversation</div>
@@ -244,7 +248,7 @@ details.tools pre{margin:0;padding:6px 12px 10px;white-space:pre-wrap;word-break
 <script>
 const $=id=>document.getElementById(id);
 let state=null;
-const ui={project:null,sending:false,folder:null,folderTouched:false,history:null,historyId:null,historyLoading:false,historyStamp:null,restoreAttempt:null,renameId:null,threads:[],threadsRev:null,threadsLoading:false,pendingPrompt:null,attaches:[],restoring:false,restored:false,routineProject:null};
+const ui={project:null,sending:false,folder:null,folderTouched:false,history:null,historyId:null,historyLoading:false,historyStamp:null,restoreAttempt:null,renameId:null,renameTodoId:null,threads:[],threadsRev:null,threadsLoading:false,pendingPrompt:null,attaches:[],restoring:false,restored:false,routineProject:null};
 function piPost(path,body){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})}
 function esc(t){return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function inline(t){let s=esc(t);
@@ -333,7 +337,7 @@ function renderFolders(p){const box=$('folders');const folders=p.folders||[];
  if(ui.project&&!folders.some(f=>f.key===ui.project))ui.project=null;
  if(ui.project)ui.folder=ui.project;
  const dash=!ui.project;
- $('back-row').hidden=dash;$('thread-row').hidden=dash;$('threads-head').hidden=dash;$('threads').hidden=dash;$('routine-row').hidden=dash;$('routines-toggle').hidden=dash;routinesApplyOpen();
+ $('back-row').hidden=dash;$('thread-row').hidden=dash;$('threads-head').hidden=dash;$('threads').hidden=dash;$('routine-row').hidden=dash;$('routines-toggle').hidden=dash;routinesApplyOpen();$('todo-row').hidden=dash;$('todos-toggle').hidden=dash;todosApplyOpen();
  $('projects-head').textContent=dash?'Projects ('+folders.length+')':'Project';
  renderProjectInfo(folders,dash);
  box.classList.toggle('dash',dash);
@@ -419,6 +423,46 @@ $('routine-save').onclick=async()=>{const key=$('routine-form').dataset.key;cons
  let msg='';try{const r=await piPost('/api/pi/routines',{action:'save',routine:routine});let d={};try{d=await r.json()}catch{}if(r.status!==200)msg=d.error||'The routine was not saved.'}catch(e){msg='No connection to PiBot.'}
  if(msg){$('routine-msg').textContent=msg;return}
  routineFormClose();routinesUi.open=true;routinesApplyOpen();await refresh();renderRoutines((state&&state.pi)||{})};
+const todosUi={open:false};
+function todosApplyOpen(){$('todos').hidden=$('todos-toggle').hidden||!todosUi.open;$('todos-toggle').setAttribute('aria-expanded',String(todosUi.open));$('todos-toggle').textContent=(todosUi.open?'▾':'▸')+' ToDos';try{localStorage.setItem('pibot-todos-open',todosUi.open?'1':'0')}catch(e){}}
+$('todos-toggle').onclick=()=>{todosUi.open=!todosUi.open;todosApplyOpen()};
+try{todosUi.open=localStorage.getItem('pibot-todos-open')==='1'}catch(e){}
+function threadTitle(id){const t=(ui.threads||[]).find(x=>x&&x.id===id);return t?String(t.title||''):''}
+async function todoAct(action,key){let msg='';let queued=false;try{const r=await piPost('/api/pi/todos',{action:action,key:key,write:!!$('pi-write').checked});let d={};try{d=await r.json()}catch{}if(r.status===202&&d.queued)queued=true;else if(!(r.ok||r.status===200||r.status===202))msg=d.error||'The ToDo could not be updated.'}catch(e){msg='No connection to PiBot.'}
+ if(msg)thrMsg(msg);else thrMsg(queued?'ToDo queued. It will start when Pi is free.':'');
+ await refresh();renderToDos((state&&state.pi)||{})}
+function renderToDos(p,force){const box=$('todos');if(!box)return;const ts=(p.todos||[]).filter(t=>t&&t.folder===ui.folder);const job=p.job;
+ const sig=JSON.stringify([ts,ui.folder,job?job.kind:null,job?job.todo:null,job?!!job.running:false,((p.queue||[]).filter(x=>x&&x.kind==='todo').map(x=>x.todo_key||'').join('|')),ui.renameTodoId,p.todos_error]);if(!force&&box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
+ if(p.todos_error){const e=document.createElement('div');e.className='msg';e.textContent=p.todos_error;box.appendChild(e)}
+ if(!ts.length){const e=document.createElement('div');e.className='empty';e.textContent='No ToDos yet. Click + ToDo and Pi will create one from the open chat.';box.appendChild(e)}
+ ts.slice().sort((a,b)=>Number(b.created||0)-Number(a.created||0)).forEach(t=>{const done=t.status==='done';const running=!!(job&&job.running&&job.kind==='todo'&&job.todo===t.key);const queued=!!((p.queue||[]).some(x=>x&&x.kind==='todo'&&x.todo_key===t.key));
+  const row=document.createElement('div');row.className='thread'+(done?' todo-done':'');
+  const head=document.createElement('div');head.className='thread-title';head.textContent=(done?'✓ ':'')+(t.title?short(t.title,80):short(t.text||'(no text)',120));
+  head.title=(t.text||'')+(t.thread?(threadTitle(t.thread)?'\nFrom thread: '+threadTitle(t.thread):'\nFrom thread '+t.thread):'');
+  const meta=document.createElement('div');meta.className='thread-meta';const st=document.createElement('span');
+  st.textContent=done?('done'+(t.completed?' · '+thrDate(t.completed):'')):(running?'running…':(queued?'queued — starts when Pi is free':'open · saved '+thrDate(t.created)));
+  meta.appendChild(st);row.append(head,meta);
+  if(ui.renameTodoId===t.key){
+   const rr=document.createElement('div');rr.className='rename';const inp=document.createElement('input');inp.type='text';inp.maxLength=60;inp.value=t.title||'';inp.placeholder='Title';
+   const ok=document.createElement('button');ok.type='button';ok.className='secondary';ok.textContent='Save';ok.onclick=()=>todoRename(t.key,inp.value);
+   inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();todoRename(t.key,inp.value)}if(e.key==='Escape'){ui.renameTodoId=null;renderToDos(p,true)}};
+   rr.append(inp,ok);row.appendChild(rr);box.appendChild(row);return}
+  const a=document.createElement('div');a.className='thread-actions';
+  if(!done&&!running&&!queued){const run=document.createElement('button');run.type='button';run.className='secondary';run.textContent='Run now';run.title=$('pi-write').checked?'Run in its own thread with writes allowed. If Pi is busy, the ToDo is queued.':'Run in its own thread, read only. If Pi is busy, the ToDo is queued.';run.onclick=()=>todoAct('run',t.key);a.appendChild(run)}
+  const rn=document.createElement('button');rn.type='button';rn.className='secondary';rn.textContent='Rename';rn.onclick=()=>{ui.renameTodoId=t.key;renderToDos(p,true)};
+  const del=document.createElement('button');del.type='button';del.className='secondary';del.textContent='Delete';del.onclick=()=>{if(confirm('Delete ToDo “'+(t.title||short(t.text||'',80))+'”?'))todoAct('delete',t.key)};
+  a.append(rn,del);row.appendChild(a);box.appendChild(row)})}
+async function todoRename(key,title){title=String(title||'').trim();if(!title){thrMsg('The title must not be empty.');return}
+ let msg='';try{const r=await piPost('/api/pi/todos',{action:'rename',key:key,title:title});let d={};try{d=await r.json()}catch{}if(!(r.ok&&d.ok))msg=d.error||'The title was not saved.'}catch(e){msg='No connection to PiBot.'}
+ if(msg){thrMsg(msg);return}thrMsg('');ui.renameTodoId=null;await refresh();renderToDos((state&&state.pi)||{},true)}
+$('todo-add').onclick=async()=>{
+ if(runningNow()){thrMsg('Pi is working. Create the ToDo after the current job finishes.');return}
+ const p=(state&&state.pi)||{};
+ if(!p.session){thrMsg('Open a thread first. The ToDo is created from that thread’s chat.');return}
+ let msg='';try{const r=await piPost('/api/pi/todos',{action:'create'});let d={};try{d=await r.json()}catch{}if(r.status!==200&&r.status!==202)msg=d.error||'The ToDo could not be created.'}catch(e){msg='No connection to PiBot.'}
+ if(msg){thrMsg(msg);return}
+ thrMsg('Pi is reading the chat and creating the ToDo…');
+ todosUi.open=true;todosApplyOpen();await refresh()};
 async function thrRename(id,title){try{const r=await piPost('/api/pi/thread/rename',{id:id,title:title});let d={};try{d=await r.json()}catch{}if(r.status!==200){thrMsg(d.error||'The title was not saved.');return}thrMsg('')}catch(e){thrMsg('No connection to PiBot.')}ui.renameId=null;await thrLoad()}
 async function thrDelete(t){if(runningNow())return;if(!confirm('Delete thread “'+t.title+'”? This cannot be undone.'))return;try{const r=await piPost('/api/pi/thread/delete',{id:t.id});let d={};try{d=await r.json()}catch{}if(r.status!==200){thrMsg(d.error||'The thread was not deleted.');return}thrMsg('')}catch(e){thrMsg('No connection to PiBot.')}if(ui.historyId===t.id){ui.history=null;ui.historyId=null}await thrLoad();renderChat()}
 function thrMsg(t){$('thread-msg').textContent=t||''}
@@ -453,8 +497,8 @@ function renderQueue(p){const strip=$('queue-strip');if(!strip)return;const q=p.
  strip.hidden=false;strip.textContent='';
  if(q.length){const t=document.createElement('span');t.className='tag';t.textContent='Queue ('+q.length+'):';strip.appendChild(t);
   q.forEach((it,i)=>{const c=document.createElement('span');c.className='queue-chip';
-   c.title=(it.kind==='routine'?'Routine “'+(it.label||'')+'”':'“'+(it.label||'')+'”')+(it.folder?' · '+it.folder:'')+(it.write?' · writes allowed':' · read only')+(it.images?' · with image':'');
-   c.textContent=(i+1)+'. '+(it.kind==='routine'?'⏰ ':'')+short(it.label||'(no text)',60)+(it.images?' 🖼':'');strip.appendChild(c)})}
+   c.title=(it.kind==='routine'?'Routine “'+(it.label||'')+'”':it.kind==='todo'?'ToDo “'+(it.label||'')+'”':'“'+(it.label||'')+'”')+(it.folder?' · '+it.folder:'')+(it.write?' · writes allowed':' · read only')+(it.images?' · with image':'');
+   c.textContent=(i+1)+'. '+(it.kind==='routine'?'⏰ ':it.kind==='todo'?'• ':'')+short(it.label||'(no text)',60)+(it.images?' 🖼':'');strip.appendChild(c)})}
  fails.forEach(f=>{const e=document.createElement('span');e.className='queue-fail';e.title=f.text||'';e.textContent='⚠ '+short(f.text||'',160);strip.appendChild(e)})}
 
 function render(s){state=s;pibotRestartSync();const p=s.pi||{};sndWatch(p);renderTop(s);
@@ -462,7 +506,8 @@ function render(s){state=s;pibotRestartSync();const p=s.pi||{};sndWatch(p);rende
  const sess=p.session;const job=p.job;
  if(sess&&!ui.restoring&&!runningNow()&&ui.historyId!==sess.id&&ui.restoreAttempt!==sess.id){ui.restoreAttempt=sess.id;ui.restored=true;restoreSession(sess.id)}
  else if(sess&&ui.historyId===sess.id&&!runningNow()&&job&&job.finished&&ui.historyStamp!==job.finished){ui.historyStamp=job.finished;reloadHistory(sess.id)}
- renderFolders(p);renderThreads(false);renderRoutines(p);renderQueue(p);
+ renderFolders(p);renderThreads(false);renderRoutines(p);renderToDos(p);renderQueue(p);
+ if(!runningNow()&&($('thread-msg').textContent||'').indexOf('creating the ToDo')>=0)thrMsg('');
  const running=runningNow();$('send').disabled=ui.sending;$('send').title=running?'Pi is busy — the new prompt will be queued.':'Send prompt to Pi';$('new-thread').disabled=running;$('new-project').disabled=running;
  renderChat()}
 
