@@ -24,11 +24,13 @@ PiBot does not install Pi, start model servers, or require a specific local runt
 ```sh
 git clone <this-repository>
 cd PiBot
-cp config.example.json config.json
+./check.sh
 python3 server.py
 ```
 
-Open [http://127.0.0.1:8760/](http://127.0.0.1:8760/). Add a project with **+ Project**, then create a thread or send a prompt.
+`./check.sh` verifies Python, the Pi CLI, Pi's configured providers, and whether those model endpoints are reachable. If Pi's default model is down, the check suggests a reachable alternative and can write `config.json` for you. It never prints API keys, and it asks before overwriting an existing `config.json`.
+
+Open [http://127.0.0.1:8760/](http://127.0.0.1:8760/). Add a project with **+ Project**, then create a thread or send a prompt. If a run fails, PiBot shows the error text and a hint in the chat.
 
 Useful flags:
 
@@ -57,6 +59,8 @@ Copy `config.example.json` to `config.json`. CLI flags override the file.
 | `openai_api_key` | empty | Optional API key exported to the Pi process |
 
 Leave `model` empty unless you want PiBot to pass `--model` / `--provider` to Pi.
+
+If prompts fail with a connection error, Pi is probably using a default provider whose local server is not running. Run `./check.sh`, start the missing server, or set `model` and `provider` to a reachable endpoint.
 
 ## Security
 

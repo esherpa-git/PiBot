@@ -26,6 +26,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+import pibot_check
+
 ROOT = Path(__file__).resolve().parent
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8760
@@ -226,8 +228,17 @@ def selected_model():
     return "", "Pi default model"
 
 
-def pi_command(session_id, write, rpc=False):
+def pi_available():
     binary = detect_pi_bin()
+    if Path(binary).is_file() or shutil.which(binary, path=pi_env().get("PATH")):
+        return True, binary
+    return False, binary
+
+
+def pi_command(session_id, write, rpc=False):
+    found, binary = pi_available()
+    if not found:
+        raise FileNotFoundError("Pi was not found (%s). Install the Pi CLI or set pi_bin in config.json. Run ./check.sh." % binary)
     args = [
         binary, "--mode", "rpc" if rpc else "json",
         "--session-dir", str(SESSION_DIR),
@@ -814,11 +825,21 @@ def read_thread(path):
                         if isinstance(part, dict) and part.get("type") == "toolCall":
                             tools.append(str(part.get("name") or "tool"))
                 text = pi_text(content).strip()
-                if text:
+                error_text = ""
+                if message.get("stopReason") == "error" or message.get("errorMessage"):
+                    error_text = str(message.get("errorMessage") or "Pi reported an error.").strip()
+                if text or error_text:
                     if tools:
                         info["items"].append({"role": "tools", "text": ", ".join(tools[:12]) + (" …" if len(tools) > 12 else "")})
                         tools = []
-                    info["items"].append({"role": "assistant", "text": text[:PI_MAX_OUTPUT], "ts": entry_ts(entry, message)})
+                    if text:
+                        info["items"].append({"role": "assistant", "text": text[:PI_MAX_OUTPUT], "ts": entry_ts(entry, message)})
+                    if error_text:
+                        info["items"].append({
+                            "role": "error",
+                            "text": pibot_check.format_run_error("Pi could not complete the request.", error_text),
+                            "ts": entry_ts(entry, message),
+                        })
     if tools:
         info["items"].append({"role": "tools", "text": ", ".join(tools[:12]) + (" …" if len(tools) > 12 else "")})
     return info
@@ -1462,7 +1483,7 @@ class PiRunner:
             "model": model,
             "model_label": label,
             "pi_bin": detect_pi_bin(),
-            "pi_found": bool(shutil.which(detect_pi_bin(), path=pi_env().get("PATH")) or Path(detect_pi_bin()).exists()),
+            "pi_found": pi_available()[0],
         }
 
     def running(self):
@@ -1616,12 +1637,12 @@ class PiRunner:
             self.text = ""
         SESSION_DIR.mkdir(parents=True, exist_ok=True)
         rpc = bool(images)
-        args = pi_command(sess["id"], write, rpc=rpc)
         try:
+            args = pi_command(sess["id"], write, rpc=rpc)
             proc = subprocess.Popen(args, cwd=str(path), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, start_new_session=True, close_fds=True, env=pi_env())
         except Exception as exc:
-            return 500, {"error": "Pi could not be started: " + str(exc)}
+            return 500, {"error": pibot_check.format_run_error("Pi could not be started.", str(exc))}
         self.proc = proc
         self.seq += 1
         self.steps = []
@@ -1670,7 +1691,11 @@ class PiRunner:
             path = folders[folder][1]
             if not path.is_dir():
                 return 409, {"error": "The folder " + folders[folder][0] + " is missing."}
-            status, err = self._start_proc(pi_command(sess["id"], True), path, REMEMBER_PROMPT)
+            try:
+                remember_args = pi_command(sess["id"], True)
+            except Exception as exc:
+                return 500, {"error": pibot_check.format_run_error("Pi could not be started.", str(exc))}
+            status, err = self._start_proc(remember_args, path, REMEMBER_PROMPT)
             if status != 202:
                 return status, err
             proc = err
@@ -1761,7 +1786,7 @@ class PiRunner:
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
                                     close_fds=True, env=pi_env())
         except Exception as exc:
-            return 500, {"error": "Pi could not be started: " + str(exc)}, "start"
+            return 500, {"error": pibot_check.format_run_error("Pi could not be started.", str(exc))}, "start"
         self.proc = proc
         self.seq += 1
         self.steps = []
@@ -1795,7 +1820,7 @@ class PiRunner:
             proc = subprocess.Popen(args, cwd=str(path), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, start_new_session=True, close_fds=True, env=pi_env())
         except Exception as exc:
-            return 500, {"error": "Pi could not be started: " + str(exc)}
+            return 500, {"error": pibot_check.format_run_error("Pi could not be started.", str(exc))}
         self.proc = proc
         if prompt is not None:
             try:
@@ -1894,26 +1919,48 @@ class PiRunner:
                     self.job.update(running=False, result="stopped",
                                     message=self.job.get("message_after") or "Stopped.", activity="")
                 elif self.job.get("prompt_error"):
-                    self.job.update(running=False, result="error", message=self.job["prompt_error"], activity="")
-                elif rc == 0 and self.text.strip():
-                    self.job.update(running=False, result="ok", message="Done.", activity="")
-                elif rc == 0:
-                    self.job.update(running=False, result="ok", message="Done, with no response text.", activity="")
+                    self.job.update(running=False, result="error",
+                                    message=pibot_check.format_run_error("Pi rejected the prompt.", self.job["prompt_error"]),
+                                    activity="")
                 else:
-                    message = "Pi exited with an error."
-                    low = err.lower()
-                    if "connect" in low or "econnrefused" in low or "fetch failed" in low:
-                        message = "Pi could not reach the model."
-                    elif "not found" in low or "no such file" in low:
-                        message = "Pi could not be started. Check that the Pi CLI is installed and on PATH."
-                    self.job.update(running=False, result="error", message=message, activity="")
+                    detail = self._collect_error_detail("")
+                    if self.job.get("pi_error") or self.job.get("error_seen") or detail:
+                        message = pibot_check.format_run_error(
+                            "Pi could not complete the request.",
+                            self.job.get("pi_error") or detail or err,
+                        )
+                        self.job.update(running=False, result="error", message=message, activity="")
+                    elif rc == 0 and self.text.strip():
+                        self.job.update(running=False, result="ok", message="Done.", activity="")
+                    elif rc == 0:
+                        self.job.update(running=False, result="error",
+                                        message=pibot_check.format_run_error(
+                                            "Pi finished without an answer.",
+                                            err.strip()[-500:] if err.strip() else "The model returned no text.",
+                                        ),
+                                        activity="")
+                    else:
+                        summary = "Pi exited with an error."
+                        low = (err or "").lower()
+                        if "not found" in low or "no such file" in low:
+                            summary = "Pi could not be started."
+                        self.job.update(running=False, result="error",
+                                        message=pibot_check.format_run_error(summary, err.strip()[-800:] or ("exit code %s" % rc)),
+                                        activity="")
                 self.job["finished"] = now()
-                if self.session is not None and self.job.get("result") == "ok":
-                    self.session["turns"] = self.session.get("turns", 0) + 1
+                if self.session is not None:
+                    path = thread_files().get(self.session.get("id"))
+                    if path is not None:
+                        self.session["turns"] = read_thread(path).get("turns") or self.session.get("turns", 0)
+                    elif self.job.get("result") == "ok":
+                        self.session["turns"] = self.session.get("turns", 0) + 1
                 if self.job.get("kind") == "remember":
                     step1_text = self.text.strip()
-                    if self.job.get("result") == "ok" and self.job.get("error_seen"):
-                        self.job.update(result="error", message="Pi reported an error while saving notes.")
+                    if self.job.get("error_seen") or self.job.get("pi_error"):
+                        self.job.update(result="error", message=pibot_check.format_run_error(
+                            "Pi reported an error while saving notes.",
+                            self.job.get("pi_error") or "",
+                        ))
                     self.job["remember_text"] = step1_text
                     if self.job.get("result") == "ok":
                         self.job.update(running=True, result=None, phase="compact", finished=None,
@@ -1969,11 +2016,17 @@ class PiRunner:
         if kind == "agent_settled":
             self._close_stdin()
         elif kind == "response" and event.get("command") == "prompt" and event.get("success") is False:
-            err = str(event.get("error") or "unknown error")[:300]
+            err = str(event.get("error") or "unknown error")[:500]
             with self.lock:
                 if self.job:
-                    self.job["prompt_error"] = "Pi rejected the prompt: " + err
+                    self.job["prompt_error"] = err
             self._close_stdin()
+        elif kind in ("error", "agent_error"):
+            err = str(event.get("error") or event.get("message") or event.get("errorMessage") or "unknown error")[:800]
+            with self.lock:
+                if self.job:
+                    self.job["error_seen"] = True
+                    self.job["pi_error"] = err
         elif kind == "message_update":
             sub = event.get("assistantMessageEvent") or {}
             if sub.get("type") == "text_delta":
@@ -1993,10 +2046,12 @@ class PiRunner:
         elif kind == "message_end":
             message = event.get("message") or {}
             if isinstance(message, dict) and message.get("role") == "assistant":
-                if message.get("stopReason") == "error" and message.get("errorMessage"):
+                if message.get("stopReason") in ("error", "aborted") or message.get("errorMessage"):
+                    err = str(message.get("errorMessage") or message.get("stopReason") or "Pi reported an error")[:800]
                     with self.lock:
                         if self.job:
                             self.job["error_seen"] = True
+                            self.job["pi_error"] = err
                 content = message.get("content")
                 if isinstance(content, list):
                     final = "".join(str(part.get("text") or "") for part in content
@@ -2004,6 +2059,14 @@ class PiRunner:
                     if final.strip():
                         with self.lock:
                             self.text = final[:PI_MAX_OUTPUT]
+
+    def _collect_error_detail(self, stderr):
+        # Caller already holds self.lock.
+        detail = str((self.job or {}).get("pi_error") or "")
+        session_id = (self.job or {}).get("session") or ((self.session or {}).get("id"))
+        if not detail and session_id:
+            detail = latest_session_error(session_id)
+        return detail
 
     def _close_stdin(self):
         with self.lock:
@@ -2046,6 +2109,27 @@ class PiRunner:
             return False
         self._stop_proc(proc)
         return True
+
+
+def latest_session_error(session_id):
+    path = thread_files().get(session_id)
+    if path is None:
+        return ""
+    last = ""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except Exception:
+        return ""
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except Exception:
+            continue
+        message = entry.get("message") if isinstance(entry, dict) else None
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            if message.get("stopReason") == "error" or message.get("errorMessage"):
+                last = str(message.get("errorMessage") or "Pi reported an error.")
+    return last
 
 
 def snapshot():
@@ -2123,6 +2207,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(icon.read_bytes(), "image/png")
         elif path == "/api/state":
             self.json_response(snapshot())
+        elif path == "/api/check":
+            try:
+                self.json_response(pibot_check.collect_status(CONFIG_PATH, timeout=1.5))
+            except Exception as exc:
+                self.json_response({"error": "The environment check failed: " + str(exc)}, 500)
         elif path == "/api/pi/threads":
             self.json_response({"threads": list_threads()})
         elif path == "/api/events":

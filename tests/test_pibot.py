@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import server  # noqa: E402
+import pibot_check  # noqa: E402
 
 
 FAKE_PI = r'''#!/usr/bin/env python3
@@ -351,6 +352,185 @@ class ApiTests(PiBotTestCase):
         status, data = self.request("POST", "/api/pi/stop", {})
         self.assertEqual(status, 200)
         self.assertIn("stopped", data)
+
+    def test_check_endpoint(self):
+        status, data = self.request("GET", "/api/check", origin=False)
+        self.assertEqual(status, 200)
+        self.assertIn("providers", data)
+        self.assertIn("selected", data)
+        dumped = json.dumps(data)
+        self.assertNotIn("apiKey", dumped)
+        self.assertNotIn("secret-key", dumped)
+
+
+ERROR_PI = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+prompt = sys.stdin.read()
+args = sys.argv[1:]
+session_id = args[args.index("--session-id") + 1] if "--session-id" in args else ""
+session_dir = Path(args[args.index("--session-dir") + 1]) if "--session-dir" in args else None
+error = "Connection error.: connect ECONNREFUSED 127.0.0.1:8080"
+if session_dir and session_id:
+    session_dir.mkdir(parents=True, exist_ok=True)
+    match = None
+    for path in session_dir.glob("*_" + session_id + ".jsonl"):
+        match = path
+        break
+    if match is None:
+        match = session_dir / ("session_" + session_id + ".jsonl")
+        match.write_text(json.dumps({"type": "session", "id": session_id, "cwd": os.getcwd()}) + "\n", encoding="utf-8")
+    with match.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"type": "message", "message": {"role": "user", "content": prompt}}) + "\n")
+        handle.write(json.dumps({"type": "message", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": error}}) + "\n")
+print(json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": error}}), flush=True)
+'''
+
+EMPTY_PI = r'''#!/usr/bin/env python3
+import sys
+sys.stdin.read()
+'''
+
+FAIL_PI = r'''#!/usr/bin/env python3
+import sys
+sys.stdin.read()
+sys.stderr.write("model backend exploded\n")
+sys.exit(2)
+'''
+
+
+class ErrorVisibilityTests(PiBotTestCase):
+    def start_with(self, script):
+        self.pi_bin.write_text(script, encoding="utf-8")
+        self.pi_bin.chmod(0o755)
+        key = self.add_project()
+        status, data = server.PI.request({"prompt": "Hello", "folder": key, "write": False})
+        self.assertEqual(status, 202, data)
+        deadline = time.time() + 5
+        while time.time() < deadline and server.PI.running():
+            time.sleep(0.05)
+        self.assertFalse(server.PI.running())
+        return server.snapshot()["pi"]
+
+    def test_connection_error_is_visible_even_when_pi_exits_zero(self):
+        snap = self.start_with(ERROR_PI)
+        self.assertEqual(snap["job"]["result"], "error")
+        message = snap["job"]["message"]
+        self.assertIn("ECONNREFUSED 127.0.0.1:8080", message)
+        self.assertIn("not reachable", message)
+        self.assertIn("./check.sh", message)
+        history = server.thread_history({"id": snap["session"]["id"]})[1]
+        roles = [item.get("role") for item in history.get("items") or []]
+        self.assertIn("error", roles)
+        texts = " ".join(item.get("text") or "" for item in history.get("items") or [])
+        self.assertIn("ECONNREFUSED 127.0.0.1:8080", texts)
+
+    def test_empty_response_is_an_error(self):
+        snap = self.start_with(EMPTY_PI)
+        self.assertEqual(snap["job"]["result"], "error")
+        self.assertIn("without an answer", snap["job"]["message"])
+
+    def test_nonzero_exit_includes_stderr(self):
+        snap = self.start_with(FAIL_PI)
+        self.assertEqual(snap["job"]["result"], "error")
+        self.assertIn("model backend exploded", snap["job"]["message"])
+
+    def test_missing_pi_binary_is_reported(self):
+        server.CONFIG["pi_bin"] = str(Path(self.tmp.name) / "missing-pi")
+        key = self.add_project()
+        status, data = server.PI.request({"prompt": "Hello", "folder": key, "write": False})
+        self.assertEqual(status, 500)
+        self.assertIn("Pi was not found", data["error"])
+        self.assertIn("./check.sh", data["error"])
+
+
+class CheckScriptTests(unittest.TestCase):
+    def test_error_hint_extracts_endpoint(self):
+        hint = pibot_check.error_hint("Connection error.: connect ECONNREFUSED 127.0.0.1:8080")
+        self.assertIn("127.0.0.1:8080", hint)
+        self.assertIn("./check.sh", hint)
+
+    def test_models_json_hides_api_keys_and_reads_providers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = Path(tmp)
+            (agent / "settings.json").write_text(json.dumps({
+                "defaultProvider": "offline",
+                "defaultModel": "local-a",
+            }), encoding="utf-8")
+            (agent / "models.json").write_text(json.dumps({
+                "providers": {
+                    "offline": {
+                        "baseUrl": "http://127.0.0.1:9/v1",
+                        "apiKey": "secret-key",
+                        "models": [{"id": "local-a"}],
+                    }
+                }
+            }), encoding="utf-8")
+            models = pibot_check.read_pi_models(agent)
+            self.assertEqual(models["providers"][0]["name"], "offline")
+            self.assertEqual(models["providers"][0]["models"], ["local-a"])
+            redacted = json.dumps(pibot_check.redact(json.loads((agent / "models.json").read_text())))
+            self.assertNotIn("secret-key", redacted)
+            settings = pibot_check.read_pi_settings(agent)
+            self.assertEqual(settings["default_provider"], "offline")
+            self.assertEqual(settings["default_model"], "local-a")
+
+    def test_probe_and_unreachable_default_suggests_alternative(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Models(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_GET(self):
+                raw = json.dumps({"data": [{"id": "live-model"}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Models)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        port = httpd.server_address[1]
+        try:
+            probe = pibot_check.probe_endpoint("http://127.0.0.1:%s/v1" % port, timeout=2)
+            self.assertTrue(probe["reachable"])
+            self.assertEqual(probe["models"], ["live-model"])
+            with tempfile.TemporaryDirectory() as tmp:
+                agent = Path(tmp)
+                (agent / "settings.json").write_text(json.dumps({
+                    "defaultProvider": "down",
+                    "defaultModel": "missing",
+                }), encoding="utf-8")
+                (agent / "models.json").write_text(json.dumps({
+                    "providers": {
+                        "down": {"baseUrl": "http://127.0.0.1:9/v1", "models": [{"id": "missing"}]},
+                        "up": {"baseUrl": "http://127.0.0.1:%s/v1" % port, "models": [{"id": "live-model"}]},
+                    }
+                }), encoding="utf-8")
+                status = pibot_check.collect_status(agent_dir=agent, timeout=1)
+                self.assertFalse(status["selected"]["reachable"])
+                self.assertEqual(status["suggestion"]["provider"], "up")
+                self.assertEqual(status["suggestion"]["model"], "live-model")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_write_config_keeps_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text('{"model":"old"}\n', encoding="utf-8")
+            pibot_check.ROOT = Path(tmp)
+            # write_config uses the given path; existing file requires assume_yes to overwrite.
+            wrote = pibot_check.write_config("up", "live-model", config_path=path, assume_yes=True)
+            self.assertTrue(wrote)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["provider"], "up")
+            self.assertEqual(data["model"], "live-model")
+            self.assertTrue((Path(tmp) / "config.json.bak").is_file())
 
 
 if __name__ == "__main__":

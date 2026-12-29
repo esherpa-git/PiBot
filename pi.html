@@ -72,6 +72,11 @@ select,input[type=text],input[type=time],textarea{background:var(--panel2);borde
 .rename{display:flex;gap:6px;margin-top:6px}
 .rename input{flex:1;min-width:0;padding:4px 7px}
 .msg{color:var(--amber);font-size:12px}
+.item.error .body{background:#ff727914;border:1px solid #ff727955;border-radius:12px;padding:10px 14px;white-space:pre-wrap;color:#ffd0d3}
+.hint.error{color:var(--red);white-space:pre-wrap}
+.model-status{font-size:12px;color:var(--muted);max-width:420px}
+.model-status.bad{color:var(--red)}
+.model-status.ok{color:var(--green)}
 .msg:empty{display:none}
 .empty{color:var(--muted);font-size:12px;padding:4px 2px}
 .comp-badge{display:inline-flex;align-items:center;gap:2px;font-size:11px;color:var(--muted);border:1px solid #ffffff1a;border-radius:999px;padding:0 6px;white-space:nowrap}
@@ -149,6 +154,7 @@ details.tools pre{margin:0;padding:6px 12px 10px;white-space:pre-wrap;word-break
   <h1>PiBot</h1>
   <button type="button" class="secondary side-toggle" id="side-toggle">Threads</button>
   <span class="tag" id="pi-status"><i class="dot" id="pi-dot"></i><span id="pi-status-text">–</span></span>
+  <span class="model-status" id="model-status"></span>
   <div class="right">
     <button type="button" class="secondary sound-toggle" id="sound-toggle" title="Completion chime on/off">🔔</button>
     <button type="button" class="secondary" id="pibot-restart" title="Restart the PiBot server">Restart PiBot</button>
@@ -297,8 +303,16 @@ function renderTop(s){const p=s.pi||{};
  $('pi-status-text').textContent=(run?'Pi running':'Pi ready')+(job.model_label?' · '+job.model_label:(p.model_label?' · '+p.model_label:''));
  const qn=(p.queue||[]).length;if(qn)$('pi-status-text').textContent+=' · '+qn+(qn===1?' job':' jobs')+' queued';
  if(p.pi_found===false)$('pi-status-text').textContent+=' · Pi CLI not found';
+ if(!run&&job.result==='error'&&job.message)$('pi-status-text').textContent+=' · last job failed';
  $('stop').disabled=!run;
 }
+function renderModelStatus(info){const el=$('model-status');if(!el)return;el.classList.remove('ok','bad');
+ if(!info||info.error){el.textContent=info&&info.error?info.error:'';return}
+ const sel=info.selected||{};const label=[sel.provider,sel.model].filter(Boolean).join(' / ')||'Pi default model';
+ if(sel.reachable===false){el.classList.add('bad');const alt=info.suggestion;el.textContent=label+' is not reachable'+(alt?(' · try '+[alt.provider,alt.model].filter(Boolean).join(' / ')):'')+' · run ./check.sh'}
+ else if(sel.reachable===true){el.classList.add('ok');el.textContent=label+' · reachable'}
+ else el.textContent=''}
+async function refreshCheck(){try{const r=await fetch('/api/check');if(r.ok)renderModelStatus(await r.json())}catch(e){}}
 
 function renderProjectInfo(folders,dash){const box=$('project-info');box.hidden=dash;if(dash){$('project-rename-form').hidden=true;return}
  const f=folders.find(x=>x.key===ui.project)||{};
@@ -411,14 +425,15 @@ function thrMsg(t){$('thread-msg').textContent=t||''}
 
 function chatTime(ts){if(!ts)return '';const d=new Date(ts*1000),n=new Date();const hm=d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});const same=d.getFullYear()===n.getFullYear()&&d.getMonth()===n.getMonth()&&d.getDate()===n.getDate();return same?hm:d.toLocaleDateString(undefined,{day:'2-digit',month:'2-digit'})+' '+hm}
 function chatTimeFull(ts){const d=new Date(ts*1000);return d.toLocaleDateString(undefined,{day:'2-digit',month:'2-digit',year:'numeric'})+' '+d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'})}
-function itemEl(role,text,ts){const div=document.createElement('div');div.className='item '+role;const w=document.createElement('div');w.className='who';w.textContent=(role==='user'?'You':'Pi')+(ts?' · '+chatTime(ts):'');if(ts)w.title=chatTimeFull(ts);const b=document.createElement('div');b.className='body';if(role==='user')b.textContent=text;else b.innerHTML=md(text);div.append(w,b);return div}
+function itemEl(role,text,ts){const div=document.createElement('div');div.className='item '+role;const w=document.createElement('div');w.className='who';w.textContent=(role==='user'?'You':role==='error'?'Error':'Pi')+(ts?' · '+chatTime(ts):'');if(ts)w.title=chatTimeFull(ts);const b=document.createElement('div');b.className='body';if(role==='user'||role==='error')b.textContent=text;else b.innerHTML=md(text);div.append(w,b);return div}
 function toolsEl(text,label){const d=document.createElement('details');d.className='tools';const s=document.createElement('summary');const t=String(text||'');s.textContent=(label||'Tools')+' · '+short(t,90);const pre=document.createElement('pre');pre.textContent=t;d.append(s,pre);return d}
 function renderChat(){const p=(state&&state.pi)||{};const box=$('history');const sc=$('scroll');const near=sc.scrollHeight-sc.scrollTop-sc.clientHeight<80;const s=p.session;const job=p.job;
  const h=ui.history&&s&&ui.historyId===s.id?ui.history:null;
  const sig=JSON.stringify([h?h.items:null,p.text,job,p.steps,s&&s.id,ui.historyId,ui.pendingPrompt&&ui.pendingPrompt.text,(ui.pendingPrompt&&ui.pendingPrompt.images)?ui.pendingPrompt.images.length:0]);if(box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
- if(h){(h.items||[]).forEach(it=>{if(it.role==='tools')box.appendChild(toolsEl(it.text));else box.appendChild(itemEl(it.role==='user'?'user':'assistant',it.text,it.ts))})}
+ if(h){(h.items||[]).forEach(it=>{if(it.role==='tools')box.appendChild(toolsEl(it.text));else box.appendChild(itemEl(it.role==='user'?'user':it.role==='error'?'error':'assistant',it.text,it.ts))})}
  const sid=s&&s.id;
  const historyReady=!!(h&&(h.items||[]).length&&job&&!job.running&&ui.historyId===sid);
+ const historyHasError=!!(h&&(h.items||[]).some(it=>it.role==='error'));
  const uprompt=(job&&job.prompt&&(!job.session||job.session===sid))?job.prompt:((ui.pendingPrompt&&ui.pendingPrompt.session===sid)?ui.pendingPrompt.text:'');
  if(uprompt&&!historyReady){const its=(h&&h.items)||[];let lastU=null;for(let i=its.length-1;i>=0;i--){if(its[i].role==='user'){lastU=its[i];break}}
   if(!(lastU&&(lastU.text||'').trim()===uprompt.trim())){const el=itemEl('user',uprompt,(job&&job.started)||(ui.pendingPrompt&&ui.pendingPrompt.ts));const pp=ui.pendingPrompt;
@@ -426,8 +441,7 @@ function renderChat(){const p=(state&&state.pi)||{};const box=$('history');const
    box.appendChild(el)}}
  let txt=p.text||'';let note='';
  if(job){if(job.running)note='… '+(job.activity||'Pi is working…');else if(job.message&&job.result!=='ok')note=job.message;else if(!txt)txt=job.message||''}
- if((txt||note)&&!historyReady){const el=itemEl('assistant',txt,job?(job.running?job.started:(job.finished||job.started)):null);if(note){const n=document.createElement('p');n.className='hint';n.textContent=note;el.querySelector('.body').appendChild(n)}if(job){const w=el.querySelector('.who');w.textContent=w.textContent+' · '+(job.model_label||'')+(job.write?' · writes allowed':' · read only')}box.appendChild(el)}
- else if(historyReady&&job&&job.result&&job.result!=='ok'&&job.message){const n=document.createElement('p');n.className='hint';n.textContent=job.message;box.appendChild(n)}
+ if((txt||note)&&(!historyReady||(job&&job.result&&job.result!=='ok'&&!historyHasError))){const el=itemEl(job&&job.result==='error'?'error':'assistant',txt,job?(job.running?job.started:(job.finished||job.started)):null);if(note){const n=document.createElement('p');n.className=job&&job.result==='error'?'hint error':'hint';n.textContent=note;el.querySelector('.body').appendChild(n)}if(job){const w=el.querySelector('.who');w.textContent=w.textContent+' · '+(job.model_label||'')+(job.write?' · writes allowed':' · read only')}box.appendChild(el)}
  if((p.steps||[]).length){const d=toolsEl((p.steps||[]).join('\n'),'What Pi is doing ('+(p.steps||[]).length+')');let tutOpen=null;try{const v=localStorage.getItem('pibot-steps-open');if(v==='0'||v==='1')tutOpen=(v==='1')}catch(e){}d.open=(tutOpen===null?!!(job&&job.running):tutOpen);d.addEventListener('toggle',()=>{try{localStorage.setItem('pibot-steps-open',d.open?'1':'0')}catch(e){}});box.appendChild(d)}
  if(!box.childNodes.length){const e=document.createElement('div');e.className='hint';e.textContent=s&&s.thread?'Thread “'+(s.folder_label||'')+'” is open. Click the thread on the left to see the previous messages.':'Write a prompt for Pi below. Open an earlier thread from the list on the left.';box.appendChild(e)}
  const head=$('chat-head');head.textContent='';const t=document.createElement('span');t.textContent=s?('Conversation: '+(s.folder_label||'')+' · '+(s.turns||0)+' prompt'+((s.turns||0)===1?'':'s')):'new conversation';head.appendChild(t);const cb=compBadge(s);if(cb)head.appendChild(cb);if(s&&s.fill)head.appendChild(piFillEl(s.fill));
@@ -527,7 +541,7 @@ $('side-toggle').onclick=()=>{$('side').classList.toggle('closed')};
 const source=new EventSource('/api/events');source.onmessage=e=>{try{render(JSON.parse(e.data))}catch(x){}};
 sndButton();$('sound-toggle').onclick=()=>{sndUnlock();sndOn=!sndOn;try{localStorage.setItem('pibot-chime',sndOn?'on':'off')}catch(e){}sndButton();if(sndOn)sndTone('ok')};
 document.addEventListener('pointerdown',sndUnlock,{once:true});document.addEventListener('keydown',sndUnlock,{once:true});
-refresh();thrLoad();
+refresh();thrLoad();refreshCheck();setInterval(refreshCheck,20000);
 
 const pibotRestart={busy:false};
 function pibotRestartSync(){const b=$('pibot-restart');if(!b)return;const busyPi=runningNow();b.disabled=pibotRestart.busy||busyPi;b.title=busyPi?'Pi is working — restart after the current job finishes.':'Restart the PiBot server'}
