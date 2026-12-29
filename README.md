@@ -28,7 +28,7 @@ cd PiBot
 python3 server.py
 ```
 
-`./check.sh` verifies Python, the Pi CLI, Pi's configured providers, and whether those model endpoints are reachable. If Pi's default model is down, the check suggests a reachable alternative and can write `config.json` for you. It never prints API keys, and it asks before overwriting an existing `config.json`.
+`./check.sh` verifies Python, the Pi CLI, Pi's configured providers, and whether those model endpoints are reachable. If Pi's default model is down, the check suggests a reachable alternative and can write `config.json` for you. It never prints API keys, and it asks before overwriting an existing `config.json`. When every check passed, it offers to start PiBot in the foreground. Use `--start` to start without asking, or `--no-start` to skip that offer.
 
 Open [http://127.0.0.1:8760/](http://127.0.0.1:8760/). Add a project with **+ Project**, then create a thread or send a prompt. If a run fails, PiBot shows the error text and a hint in the chat.
 

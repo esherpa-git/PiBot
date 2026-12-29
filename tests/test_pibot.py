@@ -532,6 +532,46 @@ class CheckScriptTests(unittest.TestCase):
             self.assertEqual(data["model"], "live-model")
             self.assertTrue((Path(tmp) / "config.json.bak").is_file())
 
+    def ready_status(self, **overrides):
+        status = {
+            "python_ok": True,
+            "pi_found": True,
+            "port_free": True,
+            "config": {"host": "127.0.0.1", "port": 8760, "path": "/tmp/missing-config.json"},
+            "selected": {"provider": "up", "model": "live-model", "reachable": True},
+            "providers": [{"name": "up", "probe": {"reachable": True}}],
+        }
+        status.update(overrides)
+        return status
+
+    def test_start_offer_requires_passed_checks(self):
+        self.assertEqual(pibot_check.start_blockers(self.ready_status()), [])
+        blockers = pibot_check.start_blockers(self.ready_status(
+            pi_found=False, port_free=False,
+            selected={"reachable": False},
+            providers=[{"name": "down", "probe": {"reachable": False}}],
+        ))
+        self.assertTrue(any("Pi CLI" in item for item in blockers))
+        self.assertTrue(any("already in use" in item for item in blockers))
+        self.assertTrue(any("reachable model" in item for item in blockers))
+
+    def test_start_flags_and_noninteractive_skip(self):
+        started = []
+        original = pibot_check.start_server
+        pibot_check.start_server = lambda status: started.append(status)
+        try:
+            self.assertFalse(pibot_check.offer_start(self.ready_status(), no_start=True, interactive=True))
+            self.assertEqual(started, [])
+            self.assertFalse(pibot_check.offer_start(self.ready_status(), interactive=False))
+            self.assertEqual(started, [])
+            self.assertTrue(pibot_check.offer_start(self.ready_status(), start=True, interactive=False))
+            self.assertEqual(len(started), 1)
+            failed = self.ready_status(selected={"reachable": False}, providers=[])
+            self.assertFalse(pibot_check.offer_start(failed, start=True, interactive=True))
+            self.assertEqual(len(started), 1)
+        finally:
+            pibot_check.start_server = original
+
 
 if __name__ == "__main__":
     unittest.main()

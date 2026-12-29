@@ -469,6 +469,68 @@ def maybe_configure(status, assume_yes=False, interactive=True):
     write_config(provider, model, assume_yes=assume_yes or not status["config"]["exists"])
 
 
+def start_blockers(status):
+    issues = []
+    if not status.get("python_ok"):
+        issues.append("Python 3.9 or newer is required.")
+    if not status.get("pi_found"):
+        issues.append("The Pi CLI was not found. Install Pi, or set pi_bin in config.json.")
+    if not status.get("port_free"):
+        issues.append("Port %s is already in use." % status.get("config", {}).get("port"))
+    selected = status.get("selected") or {}
+    reachable = any((item.get("probe") or {}).get("reachable") for item in status.get("providers") or [])
+    if selected.get("reachable") is False or not reachable:
+        issues.append("No reachable model was found. Start a model server, or set model/provider in config.json.")
+    elif selected.get("reachable") is not True:
+        issues.append("The configured model is not confirmed reachable.")
+    return issues
+
+
+def server_url(status):
+    host = str((status.get("config") or {}).get("host") or "127.0.0.1")
+    if host == "0.0.0.0":
+        host = "127.0.0.1"
+    return "http://%s:%s/" % (host, (status.get("config") or {}).get("port") or 8760)
+
+
+def start_server(status):
+    url = server_url(status)
+    print("Starting PiBot at %s" % url)
+    print("Press Ctrl+C to stop.")
+    cmd = [
+        sys.executable, str(ROOT / "server.py"),
+        "--host", str(status["config"].get("host") or "127.0.0.1"),
+        "--port", str(status["config"].get("port") or 8760),
+    ]
+    config_path = status["config"].get("path")
+    if config_path and Path(config_path).is_file():
+        cmd += ["--config", str(config_path)]
+    os.execv(sys.executable, cmd)
+
+
+def offer_start(status, start=False, no_start=False, interactive=None):
+    blockers = start_blockers(status)
+    if blockers:
+        print("PiBot was not started. Fix the following first:")
+        for item in blockers:
+            print("  - " + item)
+        return False
+    if no_start:
+        return False
+    if interactive is None:
+        interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if start:
+        start_server(status)
+        return True
+    if not interactive:
+        return False
+    answer = input("Start PiBot now on %s ? [Y/n] " % server_url(status)).strip().lower()
+    if answer in ("", "y", "yes"):
+        start_server(status)
+        return True
+    return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Check PiBot, Pi, and model endpoints")
     parser.add_argument("--config", default=None, help="Path to config.json")
@@ -476,14 +538,20 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="Print machine-readable status")
     parser.add_argument("--yes", action="store_true", help="Accept the first reachable model without prompting")
     parser.add_argument("--no-prompt", action="store_true", help="Do not offer to write config.json")
+    parser.add_argument("--start", action="store_true", help="Start PiBot if every check passed")
+    parser.add_argument("--no-start", action="store_true", help="Do not offer to start PiBot")
     args = parser.parse_args(argv)
     status = collect_status(args.config, args.agent_dir)
     if args.json:
         print(json.dumps(redact(status), indent=2))
-    else:
-        print_report(status)
-        maybe_configure(status, assume_yes=args.yes, interactive=not args.no_prompt)
-    if not status["python_ok"] or not status["pi_found"] or status["selected"].get("reachable") is False:
+        if not status["python_ok"] or not status["pi_found"] or status["selected"].get("reachable") is False:
+            return 1
+        return 0
+    print_report(status)
+    maybe_configure(status, assume_yes=args.yes, interactive=not args.no_prompt)
+    status = collect_status(args.config, args.agent_dir)
+    offer_start(status, start=args.start, no_start=args.no_start)
+    if start_blockers(status):
         return 1
     return 0
 
