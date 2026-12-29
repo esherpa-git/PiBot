@@ -641,5 +641,64 @@ class TodoTests(PiBotTestCase):
         self.assertEqual(server.find_todo(todo_key)["status"], "done")
 
 
+class UnreadTests(PiBotTestCase):
+    def test_mark_clear_delete_and_orphans(self):
+        folder = self.add_project()
+        server.mark_unread(folder, "pibot-aaaaaaaaaaaaaaaa")
+        server.mark_unread(folder, "pibot-bbbbbbbbbbbbbbbb")
+        self.assertEqual(server.load_unread()[folder], ["pibot-aaaaaaaaaaaaaaaa", "pibot-bbbbbbbbbbbbbbbb"])
+        server.clear_unread("pibot-aaaaaaaaaaaaaaaa", folder)
+        self.assertEqual(server.load_unread()[folder], ["pibot-bbbbbbbbbbbbbbbb"])
+        server.clear_unread("pibot-bbbbbbbbbbbbbbbb", folder)
+        self.assertEqual(server.load_unread(), {})
+
+        status, data = server.PI.new_conversation({"title": "Unread thread", "folder": folder})
+        self.assertEqual(status, 200, data)
+        tid = data["id"]
+        server.mark_unread(folder, tid)
+        status, data = server.thread_open({"id": tid})
+        self.assertEqual(status, 200, data)
+        self.assertNotIn(tid, server.load_unread().get(folder) or [])
+
+        server.mark_unread(folder, tid)
+        status, data = server.thread_delete({"id": tid})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(server.load_unread(), {})
+
+        server.UNREAD_FILE.write_text("{bad", encoding="utf-8")
+        self.assertEqual(server.load_unread(), {})
+        server.mark_unread(folder, "pibot-cccccccccccccccc")
+        server.PI.session = {"id": "pibot-dddddddddddddddd", "folder": folder, "turns": 0}
+        visible = server.unread_for_state("pibot-dddddddddddddddd")
+        self.assertEqual(visible, {})
+        server.mark_unread(folder, "pibot-dddddddddddddddd")
+        visible = server.unread_for_state("pibot-dddddddddddddddd")
+        self.assertEqual(visible.get(folder), ["pibot-dddddddddddddddd"])
+
+    def test_successful_job_marks_unread_and_failed_job_does_not(self):
+        folder = self.add_project()
+        status, data = server.PI.request({"prompt": "Say hello", "folder": folder, "write": False})
+        self.assertEqual(status, 202, data)
+        deadline = time.time() + 5
+        while time.time() < deadline and server.PI.running():
+            time.sleep(0.05)
+        snap = server.snapshot()["pi"]
+        self.assertEqual(snap["job"]["result"], "ok")
+        tid = snap["job"]["session"]
+        self.assertIn(tid, snap["unread"].get(folder) or [])
+
+        server.PI.new_conversation({"title": "Fail thread", "folder": folder})
+        self.pi_bin.write_text(ERROR_PI, encoding="utf-8")
+        self.pi_bin.chmod(0o755)
+        status, data = server.PI.request({"prompt": "Fail please", "folder": folder, "write": False})
+        self.assertEqual(status, 202, data)
+        deadline = time.time() + 5
+        while time.time() < deadline and server.PI.running():
+            time.sleep(0.05)
+        snap = server.snapshot()["pi"]
+        self.assertEqual(snap["job"]["result"], "error")
+        self.assertNotIn(snap["job"]["session"], (snap.get("unread") or {}).get(folder) or [])
+
+
 if __name__ == "__main__":
     unittest.main()

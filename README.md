@@ -5,7 +5,7 @@ PiBot is a small, local web UI for the [Pi coding agent](https://github.com/eare
 ## Features
 
 - **Projects:** add a local folder, switch between projects, rename them, or remove them from the list without deleting files.
-- **Threads:** create, open, rename, resume, and delete Pi sessions per project. The chat shows streaming activity, a large response area, context usage, and a compaction badge.
+- **Threads:** create, open, rename, resume, and delete Pi sessions per project. The chat shows streaming activity, a large response area, context usage, and a compaction badge. A finished job marks its thread unread until you open it.
 - **Remember & Compact:** ask Pi to update the project's `AGENTS.md`, then compact long tool output in the thread file.
 - **Scheduled routines:** daily or weekly jobs per project, with pause/resume, **Run now**, and delete confirmation. Routines are **read-only by default**. Enable **Allow writes** only when a routine must change files.
 - **ToDos:** **+ ToDo** asks Pi to summarize the open chat into a title and task, stored per project. You can rename, delete, or **Run now**. A run uses its own thread, is read-only unless **Allow writes** is on, and is queued if Pi is busy. A failed run leaves the ToDo open.
