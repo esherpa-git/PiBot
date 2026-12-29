@@ -8,6 +8,7 @@ sessions/
 projects.json
 thread-titles.json
 routines.json
+todos.json
 *.log
 *.pid
 

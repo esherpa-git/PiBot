@@ -573,5 +573,73 @@ class CheckScriptTests(unittest.TestCase):
             pibot_check.start_server = original
 
 
+SLOW_PI = r'''#!/usr/bin/env python3
+import json, sys, time
+sys.stdin.read()
+time.sleep(1.2)
+print(json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "ToDo finished"}]}}), flush=True)
+'''
+
+
+class TodoTests(PiBotTestCase):
+    def test_todo_store_roundtrip_and_mode(self):
+        key = self.add_project()
+        status, data = server.todos_api({"action": "add", "folder": key, "title": "Check logs", "text": "Review the logs"})
+        self.assertEqual(status, 200, data)
+        todo_key = data["todo"]["key"]
+        self.assertEqual(server.TODOS_FILE.stat().st_mode & 0o777, 0o600)
+        status, data = server.todos_api({"action": "rename", "key": todo_key, "title": "Review logs"})
+        self.assertEqual(status, 200, data)
+        stored = server.load_todos()
+        self.assertEqual(stored[0]["title"], "Review logs")
+        self.assertEqual(stored[0]["status"], "open")
+        server.TODOS_FILE.write_text("{bad", encoding="utf-8")
+        status, data = server.todos_api({"action": "add", "folder": key, "text": "Nope"})
+        self.assertEqual(status, 500)
+        self.assertEqual(server.TODOS_FILE.read_text(encoding="utf-8"), "{bad")
+
+    def test_failed_todo_run_stays_open(self):
+        key = self.add_project()
+        status, data = server.todos_api({"action": "add", "folder": key, "title": "Broken", "text": "Do the thing"})
+        self.assertEqual(status, 200, data)
+        todo_key = data["todo"]["key"]
+        self.pi_bin.write_text(ERROR_PI, encoding="utf-8")
+        self.pi_bin.chmod(0o755)
+        status, data = server.PI.todo_run(todo_key, False)
+        self.assertEqual(status, 202, data)
+        deadline = time.time() + 5
+        while time.time() < deadline and server.PI.running():
+            time.sleep(0.05)
+        self.assertFalse(server.PI.running())
+        snap = server.snapshot()["pi"]
+        self.assertEqual(snap["job"]["result"], "error")
+        self.assertIn("remains open", snap["job"]["message"])
+        self.assertEqual(server.find_todo(todo_key)["status"], "open")
+
+    def test_todo_run_does_not_start_twice(self):
+        key = self.add_project()
+        status, data = server.todos_api({"action": "add", "folder": key, "title": "Once", "text": "Run once"})
+        todo_key = data["todo"]["key"]
+        self.pi_bin.write_text(SLOW_PI, encoding="utf-8")
+        self.pi_bin.chmod(0o755)
+        results = []
+
+        def run():
+            results.append(server.PI.todo_run(todo_key, False))
+
+        first = threading.Thread(target=run)
+        second = threading.Thread(target=run)
+        first.start()
+        second.start()
+        first.join()
+        second.join()
+        codes = sorted(item[0] for item in results)
+        self.assertEqual(codes, [202, 409])
+        deadline = time.time() + 5
+        while time.time() < deadline and server.PI.running():
+            time.sleep(0.05)
+        self.assertEqual(server.find_todo(todo_key)["status"], "done")
+
+
 if __name__ == "__main__":
     unittest.main()
