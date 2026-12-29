@@ -1,5 +1,6 @@
 # Local configuration and secrets
 config.json
+config.json.bak
 
 # Runtime data
 data/
