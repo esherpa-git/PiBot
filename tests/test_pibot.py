@@ -5,11 +5,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.client import HTTPConnection
 from pathlib import Path
 from types import SimpleNamespace
@@ -1009,6 +1011,171 @@ class FeatureTests(PiBotTestCase):
             json.dumps({"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}}),
         ]) + "\n", encoding="utf-8")
         self.assertEqual(server.latest_session_error(thread_id), "")
+
+
+class FolderBrowseTests(PiBotTestCase):
+    def setUp(self):
+        super().setUp()
+        self.httpd = server.PiBotServer(("127.0.0.1", 0), server.Handler)
+        self.port = self.httpd.server_address[1]
+        server.BOUND_PORT = self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        super().tearDown()
+
+    def request(self, method, path, body=None, origin=True, content_type="application/json"):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        headers = {"Host": "127.0.0.1:%s" % self.port}
+        payload = None
+        if body is not None:
+            payload = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = content_type
+            headers["Content-Length"] = str(len(payload))
+        if origin:
+            headers["Origin"] = "http://127.0.0.1:%s" % self.port
+            headers["Sec-Fetch-Site"] = "same-origin"
+        conn.request(method, path, body=payload, headers=headers)
+        response = conn.getresponse()
+        raw = response.read()
+        conn.close()
+        data = None
+        if raw:
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except Exception:
+                data = raw
+        return response.status, data
+
+    def test_browse_lists_only_visible_directories(self):
+        root = Path(self.tmp.name) / "browse"
+        root.mkdir()
+        (root / "notes").mkdir()
+        (root / ".hidden").mkdir()
+        (root / "readme.txt").write_text("no", encoding="utf-8")
+        status, data = self.request("GET", "/api/pi/folder/browse?path=" + str(root), origin=False)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["dirs"], ["notes"])
+        self.assertEqual(data["path"], str(root))
+        self.assertTrue(data["parent"])
+
+    def test_browse_permission_error_is_graceful(self):
+        root = Path(self.tmp.name) / "locked"
+        root.mkdir()
+        os.chmod(root, 0)
+        try:
+            status, data = self.request("GET", "/api/pi/folder/browse?path=" + str(root), origin=False)
+        finally:
+            os.chmod(root, 0o755)
+        self.assertEqual(status, 403)
+        self.assertIn("permission", data["error"].lower())
+        self.assertEqual(data["path"], str(root))
+
+    def test_browse_rejects_foreign_host(self):
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/api/pi/folder/browse", headers={"Host": "evil.example:9"})
+        response = conn.getresponse()
+        raw = response.read()
+        conn.close()
+        self.assertEqual(response.status, 403)
+        self.assertIn(b"not allowed", raw)
+
+    def test_create_folder_validation_and_success(self):
+        parent = Path(self.tmp.name) / "create-parent"
+        parent.mkdir()
+        status, data = self.request("POST", "/api/pi/folder/create", {"path": str(parent), "name": "  fresh  "})
+        self.assertEqual(status, 200, data)
+        self.assertTrue((parent / "fresh").is_dir())
+        status, data = self.request("POST", "/api/pi/folder/create", {"path": str(parent), "name": "fresh"})
+        self.assertEqual(status, 409)
+        for name in ("", "   ", ".", "..", "a/b", "a\\b"):
+            status, data = self.request("POST", "/api/pi/folder/create", {"path": str(parent), "name": name})
+            self.assertEqual(status, 400, name)
+        status, data = self.request("POST", "/api/pi/folder/create", {"path": str(parent), "name": "x" * 256})
+        self.assertEqual(status, 400)
+        status, data = self.request("POST", "/api/pi/folder/create", {"path": str(parent / "missing"), "name": "child"})
+        self.assertEqual(status, 404)
+        self.assertFalse((parent / "missing").exists())
+        status, data = self.request("POST", "/api/pi/folder/create", {"path": str(parent), "name": "nope"}, origin=False)
+        self.assertEqual(status, 403)
+
+    def test_thinking_setting_is_saved(self):
+        status, data = self.request("POST", "/api/pi/thinking", {"level": "on"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["level"], "low")
+        status, data = self.request("GET", "/api/pi/thinking", origin=False)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["level"], "low")
+        args = server.pi_command("pibot-" + ("b" * 16), False)
+        self.assertIn("--thinking", args)
+        self.assertEqual(args[args.index("--thinking") + 1], "low")
+
+
+class StubHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def do_GET(self):
+        if self.path.split("?", 1)[0] != "/api/state":
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = json.dumps({
+            "pi": {
+                "running": False,
+                "model_label": "stub-model",
+                "queue": [],
+                "session": {"id": "pibot-" + ("c" * 16), "folder": "proj", "folder_label": "Notes"},
+                "thinking": "",
+                "folders": [],
+            }
+        }).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class CliTests(unittest.TestCase):
+    def test_parser_accepts_job_flags_and_json(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("pibot_cli", ROOT / "pibot-cli.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        args = module.build_parser().parse_args([
+            "job", "Review", "--project", "Notes", "--new", "--thinking", "off",
+            "--wait", "--timeout", "12", "--json",
+        ])
+        self.assertEqual(args.cmd, "job")
+        self.assertTrue(args.new)
+        self.assertEqual(args.thinking, "off")
+        self.assertTrue(args.wait)
+        self.assertEqual(args.timeout, 12)
+        self.assertTrue(args.json)
+
+    def test_status_json_against_stub_server(self):
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), StubHandler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            env = os.environ.copy()
+            env["PIBOT_URL"] = "http://127.0.0.1:%s" % httpd.server_address[1]
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "pibot-cli.py"), "status", "--json"],
+                capture_output=True, text=True, env=env, timeout=10,
+            )
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["pi"], "ready")
+        self.assertEqual(data["model"], "stub-model")
+        self.assertEqual(data["project"], "Notes")
 
 
 if __name__ == "__main__":

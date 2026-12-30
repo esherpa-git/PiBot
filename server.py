@@ -26,7 +26,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 import pibot_check
@@ -91,7 +91,10 @@ TITLES_FILE = DATA_DIR / "thread-titles.json"
 ROUTINES_FILE = DATA_DIR / "routines.json"
 TODOS_FILE = DATA_DIR / "todos.json"
 UNREAD_FILE = DATA_DIR / "unread.json"
+THINKING_FILE = DATA_DIR / "thinking.json"
 PI_AGENT_DIR = Path.home() / ".pi" / "agent"
+THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+THINKING_LOCK = threading.RLock()
 PROJECTS_LOCK = threading.RLock()
 TITLES_LOCK = threading.RLock()
 ROUTINES_LOCK = threading.RLock()
@@ -168,6 +171,7 @@ def default_config():
         "provider": "",
         "openai_base_url": "",
         "openai_api_key": "",
+        "folder_shortcut": "",
     }
 
 
@@ -206,11 +210,12 @@ def load_config(path=None, cli=None):
     cfg["provider"] = str(cfg.get("provider") or "").strip()
     cfg["openai_base_url"] = str(cfg.get("openai_base_url") or "").strip()
     cfg["openai_api_key"] = str(cfg.get("openai_api_key") or "").strip()
+    cfg["folder_shortcut"] = str(cfg.get("folder_shortcut") or "").strip()
     return cfg
 
 
 def apply_config(cfg):
-    global CONFIG, DATA_DIR, SESSION_DIR, PROJECTS_FILE, TITLES_FILE, ROUTINES_FILE, TODOS_FILE, UNREAD_FILE
+    global CONFIG, DATA_DIR, SESSION_DIR, PROJECTS_FILE, TITLES_FILE, ROUTINES_FILE, TODOS_FILE, UNREAD_FILE, THINKING_FILE
     CONFIG = dict(cfg)
     DATA_DIR = Path(cfg["data_dir"])
     SESSION_DIR = DATA_DIR / "sessions"
@@ -219,6 +224,7 @@ def apply_config(cfg):
     ROUTINES_FILE = DATA_DIR / "routines.json"
     TODOS_FILE = DATA_DIR / "todos.json"
     UNREAD_FILE = DATA_DIR / "unread.json"
+    THINKING_FILE = DATA_DIR / "thinking.json"
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     SESSION_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -290,6 +296,9 @@ def pi_command(session_id, write, rpc=False):
         args += ["--tools", PI_WRITE_TOOLS, "--exclude-tools", "mcp__*,powershell,codemode"]
     else:
         args += ["--tools", PI_READ_TOOLS, "--exclude-tools", "mcp__*,bash,edit,write,powershell,codemode"]
+    level = thinking_level()
+    if level:
+        args += ["--thinking", level]
     args += ["--append-system-prompt", PI_CHOICE_PROMPT]
     return args
 
@@ -327,6 +336,26 @@ def tailscale_ip():
         if 64 <= second <= 127:
             return ip
     return None
+
+
+def host_ok(handler):
+    """Allow a GET from this PiBot host. Origin is checked only when the client sends one."""
+    port = handler.server.server_address[1]
+    hosts = set(BOUND_HOSTS) or {"127.0.0.1", "localhost"}
+    hosts.update({"127.0.0.1", "localhost"})
+    allowed_hosts = {host + ":" + str(port) for host in hosts}
+    host = (handler.headers.get("Host") or "").strip().lower()
+    if host not in allowed_hosts:
+        return False
+    origins = handler.headers.get_all("Origin") or []
+    if len(origins) > 1:
+        return False
+    if origins and origins[0].strip().lower() not in {"http://" + item for item in allowed_hosts}:
+        return False
+    site = (handler.headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if site and site not in ("same-origin", "none"):
+        return False
+    return True
 
 
 def origin_ok(handler):
@@ -468,6 +497,123 @@ def clean_title(data, field="title"):
     if "[" in title or "]" in title:
         return None, "The title must not contain square brackets."
     return title, None
+
+
+def thinking_level():
+    """Return the saved thinking level, or an empty string when Pi's own default is used."""
+    try:
+        data = json.loads(THINKING_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return ""
+    level = data.get("level") if isinstance(data, dict) else None
+    return level if level in THINKING_LEVELS else ""
+
+
+def thinking_api(data):
+    if not isinstance(data, dict):
+        return 400, {"error": "Invalid request"}
+    raw = str(data.get("level") or "").strip().lower()
+    if raw == "on":
+        current = thinking_level()
+        raw = current if current and current != "off" else "low"
+    elif raw == "off":
+        raw = "off"
+    if raw not in THINKING_LEVELS:
+        return 400, {"error": "Thinking must be on, off, or a Pi thinking level."}
+    with THINKING_LOCK:
+        try:
+            atomic_write(THINKING_FILE, json.dumps({"level": raw}, ensure_ascii=False) + "\n")
+            os.chmod(THINKING_FILE, 0o600)
+        except Exception:
+            return 500, {"error": "The thinking setting could not be saved."}
+    return 200, {"ok": True, "level": raw}
+
+
+def folder_browse(raw):
+    """List subdirectories only. Defaults to the home folder and hides dot-folders."""
+    raw = raw if raw else str(Path.home())
+    if not isinstance(raw, str) or len(raw) > 1000 or "\x00" in raw:
+        return 400, {"error": "Invalid path."}
+    if raw == "~" or raw.startswith("~/"):
+        raw = str(Path.home()) + raw[1:]
+    if not raw.startswith("/"):
+        return 400, {"error": "Please enter an absolute path or a path starting with ~."}
+    current = os.path.abspath(os.path.normpath(raw))
+    parent = os.path.dirname(current)
+    result = {
+        "path": current,
+        "parent": parent if parent != current else None,
+        "dirs": [],
+        "home": str(Path.home()),
+        "desktop": str(Path.home() / "Desktop"),
+        "shortcut": (CONFIG.get("folder_shortcut") or "").strip(),
+    }
+    try:
+        names = []
+        with os.scandir(current) as entries:
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        names.append(entry.name)
+                except OSError:
+                    continue
+        names = [name for name in names if not any(0xD800 <= ord(char) <= 0xDFFF for char in name)]
+        result["dirs"] = sorted(names, key=lambda name: (name.casefold(), name))
+        return 200, result
+    except PermissionError:
+        result["error"] = "No permission to open this folder."
+        return 403, result
+    except FileNotFoundError:
+        result["error"] = "This folder does not exist."
+        return 404, result
+    except NotADirectoryError:
+        result["error"] = "This path is not a folder."
+        return 400, result
+    except OSError:
+        result["error"] = "This folder could not be read."
+        return 400, result
+
+
+def folder_create(data):
+    """Create exactly one new subdirectory inside an existing folder."""
+    if not isinstance(data, dict):
+        return 400, {"error": "Invalid request."}
+    parent = data.get("path")
+    name = data.get("name")
+    if not isinstance(parent, str) or not parent.startswith("/") or len(parent) > 1000 or "\x00" in parent:
+        return 400, {"error": "Invalid path."}
+    if not isinstance(name, str):
+        return 400, {"error": "Please enter a name for the new folder."}
+    name = name.strip()
+    if not name:
+        return 400, {"error": "Please enter a name for the new folder."}
+    if "/" in name or "\\" in name or any(ord(char) < 32 or ord(char) == 127 for char in name):
+        return 400, {"error": "The folder name must not contain a slash or control characters."}
+    if name in (".", ".."):
+        return 400, {"error": "The folder name must not be . or ..."}
+    try:
+        too_long = len(name.encode("utf-8")) > 255
+    except UnicodeError:
+        return 400, {"error": "Invalid folder name."}
+    parent = os.path.abspath(os.path.normpath(parent))
+    target = os.path.join(parent, name)
+    if too_long or len(target) > 1000:
+        return 400, {"error": "The folder name or path is too long."}
+    try:
+        os.mkdir(target)
+    except FileExistsError:
+        return 409, {"error": "A file or folder with this name already exists."}
+    except PermissionError:
+        return 403, {"error": "No permission to create a folder here."}
+    except FileNotFoundError:
+        return 404, {"error": "The parent folder does not exist."}
+    except NotADirectoryError:
+        return 400, {"error": "The given path is not a folder."}
+    except OSError:
+        return 400, {"error": "The new folder could not be created."}
+    return 200, {"ok": True, "path": target}
 
 
 def folder_add(data):
@@ -2090,6 +2236,8 @@ class PiRunner:
             "model_label": label,
             "pi_bin": detect_pi_bin(),
             "pi_found": pi_available()[0],
+            "thinking": thinking_level(),
+            "folder_shortcut": (CONFIG.get("folder_shortcut") or "").strip(),
         }
 
     def running(self):
@@ -3121,6 +3269,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response({"error": "The environment check failed: " + str(exc)}, 500)
         elif path == "/api/pi/threads":
             self.json_response({"threads": list_threads()})
+        elif path == "/api/pi/thinking":
+            self.json_response({"level": thinking_level()})
+        elif path == "/api/pi/folder/browse":
+            if not host_ok(self):
+                self.json_response({"error": "This request is not allowed"}, 403)
+                return
+            query = parse_qs(urlparse(self.path).query)
+            raw = (query.get("path") or [""])[0]
+            status, answer = folder_browse(raw)
+            self.json_response(answer, status)
         elif path == "/api/events":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -3144,7 +3302,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path in ("/api/pi/thread/open", "/api/pi/thread/history", "/api/pi/thread/rename", "/api/pi/thread/delete",
                     "/api/pi/folder/add", "/api/pi/folder/remove",
-                    "/api/pi/folder/rename", "/api/pi/folder/delete"):
+                    "/api/pi/folder/rename", "/api/pi/folder/delete", "/api/pi/folder/create",
+                    "/api/pi/thinking"):
             if not origin_ok(self):
                 self.json_response({"error": "This request is not allowed"}, 403)
                 return
@@ -3162,6 +3321,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/pi/folder/remove": folder_delete,
                 "/api/pi/folder/rename": folder_rename,
                 "/api/pi/folder/delete": folder_delete,
+                "/api/pi/folder/create": folder_create,
+                "/api/pi/thinking": thinking_api,
             }
             status, answer = mapping[path](data)
             self.json_response(answer, status)

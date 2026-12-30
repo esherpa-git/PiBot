@@ -10,7 +10,8 @@ PiBot is a small, local web UI for the [Pi coding agent](https://github.com/eare
 - **Scheduled routines:** daily or weekly jobs per project, with pause/resume, **Run now**, and delete confirmation. Routines are **read-only by default**. Enable **Allow writes** only when a routine must change files.
 - **ToDos:** **+ ToDo** asks Pi to summarize the open chat into a title and task, stored per project. You can rename, delete, or **Run now**. A run uses its own thread, is read-only unless **Allow writes** is on, and is queued if Pi is busy. A failed run leaves the ToDo open.
 - **Controls:** manual Stop (jobs are not given an automatic timeout), a write-permission toggle, an optional completion chime, and **Restart PiBot** (disabled while Pi is running).
-- **Quote and Copy:** select text in a message to show **Quote** and **Copy**. Quote inserts the selection into the prompt with `> ` on each line. Copy uses the clipboard, with a fallback for plain HTTP.
+- **Quote, Copy, and Explain:** select text in a message to show **Quote**, **Copy**, and **Explain**. Quote inserts the selection into the prompt with `> ` on each line. Explain adds the same quote plus `Please explain this.` and sends only when **Choice sends** is on. Copy uses the clipboard, with a fallback for plain HTTP.
+- **Folder picker:** **Choose folder…** next to the project path opens an in-page browser, including over Tailscale. **New folder** creates one subdirectory and opens it.
 - **Choices:** when Pi needs a decision, it can end with a `choices` block. The last finished answer shows those options as buttons. **Choice sends** in the chat header controls whether a click only fills the prompt or also sends it.
 - **Enter keys:** **⏎ sends** and **⇧⏎ sends** sit next to the prompt. Both are off by default, so Enter inserts a newline and Cmd/Ctrl+Enter sends.
 - **Images:** pictures over 1,000,000 pixels are downscaled on a temporary copy before Pi sees them (`sips` on macOS). If `sips` is missing or fails, the original is used. Before an image job, PiBot asks the provider whether the model accepts images and, if it does, adds `image` to that model in `~/.pi/agent/models.json`.
@@ -45,7 +46,9 @@ python3 server.py --host 127.0.0.1 --port 8760 --config config.json
 python3 server.py --open
 ```
 
-`restart.sh` restarts the server. The UI button **Restart PiBot** calls that script.
+`restart.sh` restarts the server. The UI button **Restart PiBot** calls that script and reloads the page when the server is back.
+
+Scripts and other agents can drive the same server with `pibot-cli.py`. See [docs/CLI.md](docs/CLI.md).
 
 ## Configuration
 
