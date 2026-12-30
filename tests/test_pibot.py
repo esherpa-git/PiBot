@@ -759,5 +759,257 @@ class ScheduledTodoTests(PiBotTestCase):
         self.assertNotIn("allow_write", stored)
 
 
+TINY_PNG = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+RPC_PI = r'''#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+line = sys.stdin.readline()
+args = sys.argv[1:]
+session_id = args[args.index("--session-id") + 1] if "--session-id" in args else ""
+session_dir = Path(args[args.index("--session-dir") + 1]) if "--session-dir" in args else None
+reply = "saw image"
+if session_dir and session_id:
+    session_dir.mkdir(parents=True, exist_ok=True)
+    match = session_dir / ("session_" + session_id + ".jsonl")
+    match.write_text(json.dumps({"type": "session", "id": session_id}) + "\n", encoding="utf-8")
+    with match.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"type": "message", "message": {"role": "user", "content": "image"}}) + "\n")
+        handle.write(json.dumps({"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}}) + "\n")
+print(json.dumps({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}}), flush=True)
+print(json.dumps({"type": "agent_settled"}), flush=True)
+'''
+
+SESSION_ERROR_PI = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+prompt = sys.stdin.read()
+args = sys.argv[1:]
+session_id = args[args.index("--session-id") + 1] if "--session-id" in args else ""
+session_dir = Path(args[args.index("--session-dir") + 1]) if "--session-dir" in args else None
+if session_dir and session_id:
+    session_dir.mkdir(parents=True, exist_ok=True)
+    match = session_dir / ("session_" + session_id + ".jsonl")
+    match.write_text(json.dumps({"type": "session", "id": session_id, "cwd": os.getcwd()}) + "\n", encoding="utf-8")
+    with match.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"type": "message", "message": {"role": "user", "content": prompt}}) + "\n")
+        handle.write(json.dumps({"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "partial"}], "errorMessage": "backend refused the request"}}) + "\n")
+print(json.dumps({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "partial"}}), flush=True)
+'''
+
+
+class FeatureTests(PiBotTestCase):
+    def setUp(self):
+        super().setUp()
+        self.agent = Path(self.tmp.name) / "agent"
+        self.agent.mkdir()
+        self.old_agent = server.PI_AGENT_DIR
+        server.PI_AGENT_DIR = self.agent
+        server.PI_IMAGE_CHECK_CACHE.clear()
+        server.CONFIG["model"] = "demo-model"
+        server.CONFIG["provider"] = "local"
+
+    def tearDown(self):
+        server.PI_AGENT_DIR = self.old_agent
+        server.PI_IMAGE_CHECK_CACHE.clear()
+        super().tearDown()
+
+    def write_models(self, inputs, base_url="http://127.0.0.1:9"):
+        payload = {
+            "providers": {
+                "local": {
+                    "baseUrl": base_url,
+                    "models": [{"id": "demo-model", "input": list(inputs)}],
+                }
+            }
+        }
+        path = self.agent / "models.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def test_choice_prompt_is_passed_to_pi(self):
+        args = server.pi_command("session-1", False)
+        self.assertIn("--append-system-prompt", args)
+        prompt = args[args.index("--append-system-prompt") + 1]
+        self.assertIn("```choices", prompt)
+        self.assertIn("2 to 4 short options", prompt)
+
+    def test_reported_image_support_reads_common_fields(self):
+        self.assertTrue(server.reported_image_support({"architecture": {"input_modalities": ["text", "image"]}}))
+        self.assertFalse(server.reported_image_support({"input_modalities": ["text"]}))
+        self.assertTrue(server.reported_image_support({"capabilities": ["vision"]}))
+        self.assertTrue(server.reported_image_support({"capabilities": {"vision": True}}))
+        self.assertFalse(server.reported_image_support({"capabilities": {"vision": False}}))
+        self.assertTrue(server.reported_image_support({"modalities": {"input": ["text", "image"]}}))
+        self.assertIsNone(server.reported_image_support({"id": "demo-model"}))
+
+    def test_live_image_check_adds_image_and_keeps_backup(self):
+        path = self.write_models(["text"], base_url="http://127.0.0.1:9/v1")
+        original = path.read_text(encoding="utf-8")
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return json.dumps({"data": [{"id": "demo-model", "architecture": {"input_modalities": ["text", "image"]}}]}).encode()
+
+        def fake_urlopen(request, timeout=3):
+            self.assertEqual(timeout, 3)
+            self.assertTrue(request.full_url.endswith("/v1/models"))
+            return FakeResponse()
+
+        old = server.urlopen
+        server.urlopen = fake_urlopen
+        try:
+            self.assertTrue(server.live_image_support("local/demo-model", refresh=True))
+        finally:
+            server.urlopen = old
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["providers"]["local"]["models"][0]["input"], ["text", "image"])
+        backup = self.agent / "models.json.bak"
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.read_text(encoding="utf-8"), original)
+        path.write_text(json.dumps({
+            "providers": {"local": {"baseUrl": "http://127.0.0.1:9/v1", "models": [{"id": "demo-model", "input": ["text", "image", "audio"]}]}}
+        }), encoding="utf-8")
+        server.urlopen = fake_urlopen
+        try:
+            server.live_image_support("local/demo-model", refresh=True)
+        finally:
+            server.urlopen = old
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["providers"]["local"]["models"][0]["input"], ["text", "image", "audio"])
+        self.assertEqual(backup.read_text(encoding="utf-8"), original)
+
+    def test_text_only_model_refuses_images(self):
+        self.write_models(["text"])
+        key = self.add_project()
+
+        def fake_live(model, refresh=False):
+            return False
+
+        old = server.live_image_support
+        server.live_image_support = fake_live
+        try:
+            status, data = server.PI.request({
+                "prompt": "Look",
+                "folder": key,
+                "write": False,
+                "images": [{"mimeType": "image/png", "data": TINY_PNG}],
+            })
+        finally:
+            server.live_image_support = old
+        self.assertEqual(status, 409)
+        self.assertIn("does not accept images", data["error"])
+
+    def test_unreachable_provider_falls_back_to_models_json(self):
+        self.write_models(["text"])
+        self.assertIsNone(server.live_image_support("local/demo-model", refresh=True))
+        self.assertFalse(server.model_supports_image("local/demo-model"))
+        key = self.add_project()
+        status, data = server.PI.request({
+            "prompt": "Look",
+            "folder": key,
+            "write": False,
+            "images": [{"mimeType": "image/png", "data": TINY_PNG}],
+        })
+        self.assertEqual(status, 409)
+        self.assertIn("does not accept images", data["error"])
+
+    def test_resize_uses_sips_and_falls_back_without_it(self):
+        image = {"type": "image", "mimeType": "image/png", "data": TINY_PNG}
+        old_bin = server.sips_bin
+        server.sips_bin = lambda: ""
+        try:
+            self.assertEqual(server.resize_image(image), image)
+        finally:
+            server.sips_bin = old_bin
+
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            if "-g" in cmd:
+                path = cmd[-1]
+                if "output" in path:
+                    text = "pixelWidth: 800\npixelHeight: 800\n"
+                else:
+                    text = "pixelWidth: 2000\npixelHeight: 2000\n"
+                return type("R", (), {"stdout": text, "returncode": 0})()
+            Path(cmd[-1]).write_bytes(b"small-image")
+            return type("R", (), {"stdout": "", "returncode": 0})()
+
+        old_run = server.subprocess.run
+        server.sips_bin = lambda: "sips"
+        server.subprocess.run = fake_run
+        try:
+            resized = server.resize_image(image)
+        finally:
+            server.subprocess.run = old_run
+            server.sips_bin = old_bin
+        self.assertNotEqual(resized["data"], TINY_PNG)
+        self.assertTrue(any("--resampleHeightWidth" in call for call in calls))
+        self.assertTrue(any(call[0] == "sips" for call in calls))
+
+    def test_image_job_survives_missing_sips(self):
+        self.write_models(["text", "image"])
+        self.pi_bin.write_text(RPC_PI, encoding="utf-8")
+        self.pi_bin.chmod(0o755)
+        key = self.add_project()
+        old_live = server.live_image_support
+        old_bin = server.sips_bin
+        server.live_image_support = lambda model, refresh=False: True
+        server.sips_bin = lambda: ""
+        try:
+            status, data = server.PI.request({
+                "prompt": "Look",
+                "folder": key,
+                "write": False,
+                "images": [{"mimeType": "image/png", "data": TINY_PNG}],
+            })
+            self.assertEqual(status, 202, data)
+            deadline = time.time() + 5
+            while time.time() < deadline and server.PI.running():
+                time.sleep(0.05)
+            self.assertFalse(server.PI.running())
+            self.assertEqual(server.snapshot()["pi"]["job"]["result"], "ok")
+        finally:
+            server.live_image_support = old_live
+            server.sips_bin = old_bin
+
+    def test_last_assistant_error_message_fails_the_job(self):
+        self.pi_bin.write_text(SESSION_ERROR_PI, encoding="utf-8")
+        self.pi_bin.chmod(0o755)
+        key = self.add_project()
+        status, data = server.PI.request({"prompt": "Hello", "folder": key, "write": False})
+        self.assertEqual(status, 202, data)
+        deadline = time.time() + 5
+        while time.time() < deadline and server.PI.running():
+            time.sleep(0.05)
+        snap = server.snapshot()["pi"]
+        self.assertEqual(snap["job"]["result"], "error")
+        self.assertIn("backend refused the request", snap["job"]["message"])
+        history = server.thread_history({"id": snap["session"]["id"]})[1]
+        texts = " ".join(item.get("text") or "" for item in history.get("items") or [])
+        self.assertIn("backend refused the request", texts)
+        self.assertNotIn(snap["job"]["session"], (snap.get("unread") or {}).get(key) or [])
+
+    def test_earlier_session_error_does_not_fail_a_later_answer(self):
+        thread_id = "pibot-" + ("a" * 16)
+        session = server.SESSION_DIR / ("session_" + thread_id + ".jsonl")
+        server.SESSION_DIR.mkdir(parents=True, exist_ok=True)
+        session.write_text("\n".join([
+            json.dumps({"type": "message", "message": {"role": "user", "content": "one"}}),
+            json.dumps({"type": "message", "message": {"role": "assistant", "stopReason": "error", "errorMessage": "old failure"}}),
+            json.dumps({"type": "message", "message": {"role": "user", "content": "two"}}),
+            json.dumps({"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}}),
+        ]) + "\n", encoding="utf-8")
+        self.assertEqual(server.latest_session_error(thread_id), "")
+
+
 if __name__ == "__main__":
     unittest.main()
