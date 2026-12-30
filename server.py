@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PiBot: a local web UI for the Pi coding agent.
+"""PiToresk: a local web UI for the Pi coding agent.
 
 Python 3.9+ standard library only. Binds to 127.0.0.1 by default.
 """
@@ -339,7 +339,7 @@ def tailscale_ip():
 
 
 def host_ok(handler):
-    """Allow a GET from this PiBot host. Origin is checked only when the client sends one."""
+    """Allow a GET from this PiToresk host. Origin is checked only when the client sends one."""
     port = handler.server.server_address[1]
     hosts = set(BOUND_HOSTS) or {"127.0.0.1", "localhost"}
     hosts.update({"127.0.0.1", "localhost"})
@@ -359,7 +359,7 @@ def host_ok(handler):
 
 
 def origin_ok(handler):
-    """Allow POST only from this PiBot origin: JSON, matching Host, matching Origin."""
+    """Allow POST only from this PiToresk origin: JSON, matching Host, matching Origin."""
     ctype = (handler.headers.get("Content-Type") or "").split(";")[0].strip().lower()
     if ctype != "application/json":
         return False
@@ -1527,7 +1527,7 @@ def live_image_support(model, refresh=False):
 
 
 def refresh_image_support():
-    """Probe the configured model after PiBot starts. Failures are ignored."""
+    """Probe the configured model after PiToresk starts. Failures are ignored."""
     model, _label = selected_model()
     if not model:
         return
@@ -3208,7 +3208,7 @@ class PiBotServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "PiBot/1.0"
+    server_version = "PiToresk/1.0"
 
     def log_message(self, fmt, *args):
         return
@@ -3242,8 +3242,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes((ROOT / "pi.html").read_bytes(), "text/html; charset=utf-8")
         elif path == "/manifest.webmanifest":
             raw = json.dumps({
-                "name": "PiBot",
-                "short_name": "PiBot",
+                "name": "PiToresk",
+                "short_name": "PiToresk",
                 "start_url": "/",
                 "display": "standalone",
                 "background_color": "#07100f",
@@ -3419,7 +3419,7 @@ def init_app(cfg, start_background=True, start_scheduler=False):
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="PiBot: a local web UI for the Pi coding agent")
+    parser = argparse.ArgumentParser(description="PiToresk: a local web UI for the Pi coding agent")
     parser.add_argument("--host", default=None, help="Bind address (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="Port (default 8760)")
     parser.add_argument("--config", default=None, help="Path to config.json")
@@ -3482,7 +3482,7 @@ def main(argv=None):
     except Exception as exc:
         log("Could not write pid file: " + repr(exc))
     url = "http://%s:%s/" % (host if host != "0.0.0.0" else "127.0.0.1", chosen)
-    log("PiBot is running at %s" % url)
+    log("PiToresk is running at %s" % url)
     if ts_server is not None:
         log("Tailscale: http://%s:%s/" % (ts_ip, chosen))
     if args.open:
