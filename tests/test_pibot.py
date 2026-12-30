@@ -700,5 +700,64 @@ class UnreadTests(PiBotTestCase):
         self.assertNotIn(snap["job"]["session"], (snap.get("unread") or {}).get(folder) or [])
 
 
+class ScheduledTodoTests(PiBotTestCase):
+    def add_todo(self):
+        folder = self.add_project()
+        status, data = server.todos_api({"action": "add", "folder": folder, "title": "Later", "text": "Do it later"})
+        self.assertEqual(status, 200, data)
+        return data["todo"]["key"]
+
+    def future_due(self):
+        when = dt.datetime.now() + dt.timedelta(hours=2)
+        return when.strftime("%Y-%m-%dT%H:%M")
+
+    def test_plan_and_reject_past_or_bad_write_flag(self):
+        key = self.add_todo()
+        due = self.future_due()
+        status, data = server.todos_api({"action": "plan", "key": key, "due": due, "allow_write": False})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["todo"]["due"], due)
+        self.assertFalse(data["todo"]["allow_write"])
+        status, data = server.todos_api({"action": "plan", "key": key, "due": "2000-01-01T10:00"})
+        self.assertEqual(status, 400)
+        self.assertIn("past", data["error"])
+        status, data = server.todos_api({"action": "plan", "key": key, "due": "tomorrow"})
+        self.assertEqual(status, 400)
+        status, data = server.todos_api({"action": "plan", "key": key, "due": due, "allow_write": "yes"})
+        self.assertEqual(status, 400)
+
+    def test_due_time_is_consumed_and_not_retried_after_failure(self):
+        key = self.add_todo()
+        status, data = server.todos_api({"action": "plan", "key": key, "due": self.future_due(), "allow_write": False})
+        self.assertEqual(status, 200, data)
+        todos = server.load_todos()
+        todos[0]["due"] = "2000-01-01T00:00"
+        server.save_todos(todos)
+        self.pi_bin.write_text(ERROR_PI, encoding="utf-8")
+        self.pi_bin.chmod(0o755)
+        server.PI._todo_fire(key)
+        stored = server.find_todo(key)
+        self.assertTrue(stored.get("consumed"))
+        deadline = time.time() + 5
+        while time.time() < deadline and server.PI.running():
+            time.sleep(0.05)
+        stored = server.find_todo(key)
+        self.assertEqual(stored.get("status"), "open")
+        self.assertTrue(stored.get("last_error"))
+        server.PI._todo_tick()
+        self.assertFalse(server.PI.running())
+        self.assertTrue(server.find_todo(key).get("consumed"))
+
+    def test_remove_schedule(self):
+        key = self.add_todo()
+        status, data = server.todos_api({"action": "plan", "key": key, "due": self.future_due(), "allow_write": True})
+        self.assertEqual(status, 200, data)
+        status, data = server.todos_api({"action": "plan", "key": key, "due": ""})
+        self.assertEqual(status, 200, data)
+        stored = server.find_todo(key)
+        self.assertNotIn("due", stored)
+        self.assertNotIn("allow_write", stored)
+
+
 if __name__ == "__main__":
     unittest.main()

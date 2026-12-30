@@ -800,6 +800,22 @@ def find_todo(key):
     return None
 
 
+DUE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2}))?$")
+
+
+def todo_due_ts(todo):
+    """Unix time of a ToDo due stamp in local server time, or None if invalid."""
+    raw = str((todo or {}).get("due") or "").strip()
+    match = DUE_RE.match(raw)
+    if not match:
+        return None
+    stamp = match.group(1) + (":" + match.group(2) if match.group(2) else ":00")
+    try:
+        return dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S").timestamp()
+    except Exception:
+        return None
+
+
 def todos_api(data):
     if not isinstance(data, dict):
         return 400, {"error": "Invalid request"}
@@ -815,6 +831,8 @@ def todos_api(data):
         if damaged:
             return 500, {"error": damaged}
         return PI.todo_run(data.get("key"), write)
+    if action == "plan":
+        return todo_plan(data)
     if action not in ("add", "rename", "delete"):
         return 400, {"error": "Unknown action."}
     with TODOS_LOCK:
@@ -874,6 +892,58 @@ def todos_api(data):
         except Exception:
             return 500, {"error": "The ToDo could not be deleted."}
         return 200, {"ok": True}
+
+
+def todo_plan(data):
+    """Set or clear a one-shot due time. Empty due removes the schedule."""
+    key = data.get("key")
+    with TODOS_LOCK:
+        damaged = todos_check()
+        if damaged:
+            return 500, {"error": damaged}
+        todos = load_todos()
+        target = None
+        for item in todos:
+            if item.get("key") == key:
+                target = item
+                break
+        if target is None:
+            return 404, {"error": "Unknown ToDo."}
+        if target.get("status") == "done":
+            return 409, {"error": "This ToDo has already been run."}
+        raw = data.get("due")
+        if raw is None or not str(raw).strip():
+            target.pop("due", None)
+            target.pop("allow_write", None)
+            target.pop("consumed", None)
+        else:
+            due = str(raw).strip()
+            if not DUE_RE.match(due):
+                return 400, {"error": "Invalid time. Use YYYY-MM-DDTHH:MM, with optional seconds."}
+            ts = todo_due_ts({"due": due})
+            if ts is None:
+                return 400, {"error": "Invalid time. Use YYYY-MM-DDTHH:MM, with optional seconds."}
+            if ts <= now():
+                return 400, {"error": "The scheduled time is in the past."}
+            if "allow_write" in data and not isinstance(data.get("allow_write"), bool):
+                return 400, {"error": "allow_write must be true or false."}
+            if "write" in data and "allow_write" not in data and not isinstance(data.get("write"), bool):
+                return 400, {"error": "allow_write must be true or false."}
+            target["due"] = due
+            if "allow_write" in data:
+                target["allow_write"] = data.get("allow_write")
+            elif "write" in data:
+                target["allow_write"] = data.get("write")
+            else:
+                target["allow_write"] = False
+            target.pop("consumed", None)
+            target.pop("last_error", None)
+            target.pop("error_at", None)
+        try:
+            save_todos(todos)
+        except Exception:
+            return 500, {"error": "The scheduled time could not be saved."}
+        return 200, {"ok": True, "todo": target}
 
 
 def routines_api(data):
@@ -1781,6 +1851,10 @@ class PiRunner:
                     self._routine_tick()
                 except Exception as exc:
                     log("Error in routine scheduler: " + repr(exc))
+                try:
+                    self._todo_tick()
+                except Exception as exc:
+                    log("Error in ToDo scheduler: " + repr(exc))
         threading.Thread(target=loop, daemon=True).start()
 
     def _enqueue_request(self, prompt, images, folder, write, new):
@@ -1915,7 +1989,8 @@ class PiRunner:
         label = str(todo.get("title") or short_text(todo.get("text") or "", 60))
         self.queue.append({
             "qid": self.qseq, "kind": "todo", "todo_key": todo.get("key"),
-            "label": label[:TODO_TITLE_MAX], "folder": folder, "write": bool(write), "queued": now(),
+            "label": label[:TODO_TITLE_MAX], "folder": folder, "write": bool(write),
+            "auto": bool(todo.get("_auto")), "queued": now(),
         })
         return 202, {"queued": True, "qid": self.qseq}
 
@@ -1925,11 +2000,73 @@ class PiRunner:
             todo = find_todo(key)
         if todo is None or todo.get("status") == "done":
             return
-        status, answer, _reason = self._start_todo_go(todo, bool(item.get("write")))
+        status, answer, _reason = self._start_todo_go(todo, bool(item.get("write")), bool(item.get("auto")))
         if status != 202:
-            self._queue_fail(item, (answer or {}).get("error") or "The ToDo could not be started.")
+            err = (answer or {}).get("error") or "The ToDo could not be started."
+            self._queue_fail(item, err)
+            if item.get("auto"):
+                todo_update(key, last_error=str(err)[:300], error_at=now())
 
-    def _start_todo_go(self, todo, write=False):
+    def _todo_tick(self):
+        damaged = todos_check()
+        if damaged:
+            log("ToDo scheduler: " + damaged)
+            return
+        for todo in load_todos():
+            if todo.get("status") == "done" or todo.get("consumed"):
+                continue
+            ts = todo_due_ts(todo)
+            if ts is None or now() < ts:
+                continue
+            self._todo_fire(todo.get("key"))
+
+    def _todo_fire(self, key):
+        """Start a due ToDo once. The due time is consumed before the run starts."""
+        if not self.lock.acquire(blocking=False):
+            # Pi is busy or the runner lock is held. Queue after consuming the due time.
+            if not self.lock.acquire(timeout=2):
+                return
+        try:
+            with TODOS_LOCK:
+                todos = load_todos()
+                todo = None
+                for item in todos:
+                    if item.get("key") == key:
+                        todo = item
+                        break
+                if todo is None or todo.get("status") == "done" or todo.get("consumed"):
+                    return
+                ts = todo_due_ts(todo)
+                if ts is None or now() < ts:
+                    return
+                write = todo.get("allow_write")
+                if not isinstance(write, bool):
+                    return
+                due = todo.get("due")
+                todo["consumed"] = now()
+                try:
+                    save_todos(todos)
+                except Exception as exc:
+                    log("Could not consume ToDo schedule: " + repr(exc))
+                    return
+            # Re-check that the schedule was not changed after we consumed it.
+            with TODOS_LOCK:
+                current = find_todo(key)
+            if current is None or current.get("due") != due or current.get("allow_write") is not write:
+                return
+            if self.job and self.job.get("running") or self._todo_busy_locked(key):
+                current = dict(current)
+                current["_auto"] = True
+                status, answer = self._enqueue_todo_held(current, write)
+            else:
+                status, answer, _reason = self._start_todo_go(current, write, True)
+            if status not in (200, 202):
+                err = (answer or {}).get("error") or "The automatic ToDo start failed."
+                todo_update(key, last_error=str(err)[:300], error_at=now())
+        finally:
+            self.lock.release()
+
+    def _start_todo_go(self, todo, write=False, auto=False):
         model, desc = selected_model()
         folders = all_projects()
         folder = todo.get("folder")
@@ -1965,7 +2102,7 @@ class PiRunner:
         self.job = {"id": self.seq, "running": True, "folder": folder, "model": model, "model_label": desc,
                     "write": write, "session": sess["id"], "started": now(), "result": None, "message": "",
                     "activity": "ToDo “" + short + "” is running…", "kind": "todo",
-                    "todo": todo.get("key"), "prompt": prompt[:2000]}
+                    "todo": todo.get("key"), "auto": bool(auto), "prompt": prompt[:2000]}
         threading.Thread(target=self._read, args=(proc, self.seq), daemon=True).start()
         try:
             proc.stdin.write(prompt.encode("utf-8"))
@@ -2423,10 +2560,15 @@ class PiRunner:
                 if self.job.get("kind") == "todo":
                     if self.job.get("result") == "ok":
                         todo_update(self.job.get("todo"), status="done", completed=self.job.get("finished") or now())
-                    elif self.job.get("result") == "error":
+                    elif self.job.get("result") in ("error", "stopped"):
                         message = self.job.get("message") or "The ToDo run failed."
                         if "remains open" not in message:
                             self.job["message"] = message + " The ToDo remains open."
+                        if self.job.get("auto"):
+                            todo_update(self.job.get("todo"), last_error=str(self.job.get("message") or message)[:300],
+                                        error_at=self.job.get("finished") or now())
+                            if self.job.get("session"):
+                                mark_unread(self.job.get("folder"), self.job.get("session"))
                     if self._todo_key and self.session and self.session.get("id") == self.job.get("session"):
                         self.session = self._todo_prev
                     self._todo_prev = None
