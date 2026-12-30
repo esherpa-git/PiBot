@@ -25,7 +25,9 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 import pibot_check
 
@@ -41,6 +43,20 @@ PI_MAX_IMAGE_BYTES = 5 * 1024 * 1024
 PI_MAX_IMAGE_TOTAL = 10 * 1024 * 1024
 PI_MAX_REQUEST_BYTES = 20 * 1024 * 1024
 PI_IMAGE_MIMES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+PI_IMAGE_PIXELS = 1000000
+PI_IMAGE_CHECK_TTL = 180
+PI_IMAGE_CHECK_CACHE = {}
+PI_IMAGE_CHECK_LOCK = threading.RLock()
+PI_CHOICE_PROMPT = (
+    "Only when the user really must choose or decide, end your answer with a fenced code block "
+    "like the example: 2 to 4 short options, one option per line, and no other text in the block. "
+    "Otherwise do not add such a block.\n"
+    "Example:\n"
+    "```choices\n"
+    "Yes, please do that\n"
+    "No, leave it as is\n"
+    "```"
+)
 FOLDER_TITLE_MAX = 60
 THREAD_TITLE_MAX = 80
 ROUTINE_LABEL_MAX = 80
@@ -274,6 +290,7 @@ def pi_command(session_id, write, rpc=False):
         args += ["--tools", PI_WRITE_TOOLS, "--exclude-tools", "mcp__*,powershell,codemode"]
     else:
         args += ["--tools", PI_READ_TOOLS, "--exclude-tools", "mcp__*,bash,edit,write,powershell,codemode"]
+    args += ["--append-system-prompt", PI_CHOICE_PROMPT]
     return args
 
 
@@ -1079,9 +1096,7 @@ def read_thread(path):
                         if isinstance(part, dict) and part.get("type") == "toolCall":
                             tools.append(str(part.get("name") or "tool"))
                 text = pi_text(content).strip()
-                error_text = ""
-                if message.get("stopReason") == "error" or message.get("errorMessage"):
-                    error_text = str(message.get("errorMessage") or "Pi reported an error.").strip()
+                error_text = assistant_error_text(message)
                 if text or error_text:
                     if tools:
                         info["items"].append({"role": "tools", "text": ", ".join(tools[:12]) + (" …" if len(tools) > 12 else "")})
@@ -1203,6 +1218,254 @@ def model_supports_image(model):
     if inputs is None:
         return False
     return "image" in inputs
+
+
+def provider_models_url(base_url):
+    base = (base_url or "").rstrip("/")
+    if not base:
+        return ""
+    if base.endswith("/models"):
+        return base
+    if base.endswith("/v1"):
+        return base + "/models"
+    return base + "/v1/models"
+
+
+def reported_image_support(entry):
+    """True/False when the provider reports image support, else None."""
+    def from_list(values):
+        if not isinstance(values, list) or not values:
+            return None
+        vals = {str(value).strip().lower() for value in values if isinstance(value, str)}
+        if vals & {"image", "images", "vision", "image_url", "input_image"}:
+            return True
+        if "text" in vals:
+            return False
+        return None
+
+    if not isinstance(entry, dict):
+        return None
+    arch = entry.get("architecture")
+    for values in (arch.get("input_modalities") if isinstance(arch, dict) else None, entry.get("input_modalities")):
+        result = from_list(values)
+        if result is not None:
+            return result
+    cap = entry.get("capabilities")
+    if isinstance(cap, list):
+        if any(isinstance(value, str) and value.lower() in ("vision", "image", "images") for value in cap):
+            return True
+    elif isinstance(cap, dict):
+        for key in ("vision", "image", "images"):
+            if cap.get(key) is True:
+                return True
+        result = from_list(cap.get("input_modalities"))
+        if result is None:
+            result = from_list(cap.get("input"))
+        if result is not None:
+            return result
+    modalities = entry.get("modalities")
+    if isinstance(modalities, dict):
+        result = from_list(modalities.get("input", modalities.get("input_modalities")))
+    elif isinstance(modalities, str):
+        result = from_list([part.strip() for part in modalities.split("->", 1)[0].replace(",", "+").split("+")])
+    else:
+        result = from_list(modalities)
+    if result is not None:
+        return result
+    if isinstance(cap, dict):
+        for key in ("vision", "image", "images"):
+            if cap.get(key) is False:
+                return False
+    return None
+
+
+def add_image_to_models(provider, model_id):
+    """Add image input for one model in models.json. Never removes capabilities."""
+    tmp = None
+    path = PI_AGENT_DIR / "models.json"
+    try:
+        raw = path.read_bytes()
+        data = json.loads(raw.decode("utf-8"))
+        block = (data.get("providers") or {}).get(provider) or {}
+        targets = []
+        for item in block.get("models") or []:
+            if isinstance(item, dict) and item.get("id") == model_id:
+                targets.append(item)
+                break
+        overrides = block.get("modelOverrides")
+        override = overrides.get(model_id) if isinstance(overrides, dict) else None
+        if isinstance(override, dict) and isinstance(override.get("input"), list):
+            targets.append(override)
+        changed = False
+        for target in targets:
+            inputs = target.get("input")
+            if not isinstance(inputs, list):
+                inputs = ["text"]
+            if "image" not in inputs:
+                target["input"] = list(inputs) + ["image"]
+                changed = True
+        if not changed:
+            return
+        mode = path.stat().st_mode & 0o777
+        backup = path.with_name("models.json.bak")
+        if not backup.exists():
+            fd = os.open(str(backup), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+        fd, tmp = tempfile.mkstemp(prefix=".models.json.", suffix=".tmp", dir=str(path.parent))
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        os.chmod(tmp, mode or 0o600)
+        if path.read_bytes() != raw:
+            raise RuntimeError("models.json changed during the update")
+        os.replace(tmp, str(path))
+        tmp = None
+        log("models.json: added image input for %s/%s." % (provider, model_id))
+    except Exception as exc:
+        log("models.json: could not add image input (%s)." % type(exc).__name__)
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def live_image_support(model, refresh=False):
+    """Ask the provider whether the model accepts images. None means no usable answer."""
+    if not model or "/" not in str(model):
+        return None
+    provider, model_id = str(model).split("/", 1)
+    try:
+        data = json.loads((PI_AGENT_DIR / "models.json").read_text(encoding="utf-8"))
+        block = (data.get("providers") or {}).get(provider) or {}
+    except Exception:
+        return None
+    base = str(block.get("baseUrl") or block.get("base_url") or "").rstrip("/")
+    url = provider_models_url(base)
+    if not url:
+        return None
+    key = (provider, model_id)
+    with PI_IMAGE_CHECK_LOCK:
+        hit = PI_IMAGE_CHECK_CACHE.get(key)
+        if hit is not None and not refresh and time.monotonic() - hit[0] < PI_IMAGE_CHECK_TTL:
+            result = hit[1]
+        else:
+            result = None
+            try:
+                headers = {"Accept": "application/json"}
+                request = Request(url, headers=headers)
+                try:
+                    response = urlopen(request, timeout=3)
+                except HTTPError as exc:
+                    if exc.code not in (401, 403):
+                        raise
+                    token = block.get("apiKey")
+                    if not isinstance(token, str) or not token or token.startswith(("!", "$")):
+                        raise
+                    request = Request(url, headers={"Accept": "application/json", "Authorization": "Bearer " + token})
+                    response = urlopen(request, timeout=3)
+                with response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                entries = payload.get("data", []) if isinstance(payload, dict) else []
+                for entry in entries if isinstance(entries, list) else []:
+                    if isinstance(entry, dict) and str(entry.get("id")) == model_id:
+                        result = reported_image_support(entry)
+                        break
+            except Exception:
+                result = None
+            PI_IMAGE_CHECK_CACHE[key] = (time.monotonic(), result)
+        if result is True:
+            add_image_to_models(provider, model_id)
+        return result
+
+
+def refresh_image_support():
+    """Probe the configured model after PiBot starts. Failures are ignored."""
+    model, _label = selected_model()
+    if not model:
+        return
+    try:
+        live_image_support(model, refresh=True)
+    except Exception:
+        pass
+
+
+def sips_bin():
+    found = shutil.which("sips")
+    if found:
+        return found
+    fallback = Path("/usr/bin/sips")
+    return str(fallback) if fallback.is_file() else ""
+
+
+def resize_image(image):
+    """Downscale a temporary copy when the image has more than 1,000,000 pixels."""
+    binary = sips_bin()
+    if not binary:
+        log("Image was not resized because sips is not available; using the original.")
+        return image
+    try:
+        formats = {
+            "image/png": ("png", "png"),
+            "image/jpeg": ("jpg", "jpeg"),
+            "image/gif": ("gif", "gif"),
+            "image/webp": ("webp", "webp"),
+        }
+        mime = image.get("mimeType")
+        ext, fmt = formats[mime]
+        with tempfile.TemporaryDirectory(prefix="pibot-image-") as tmp:
+            src = Path(tmp) / ("input." + ext)
+
+            def dimensions(path):
+                result = subprocess.run(
+                    [binary, "-g", "pixelWidth", "-g", "pixelHeight", str(path)],
+                    capture_output=True, text=True, timeout=20, check=True,
+                )
+                width = re.search(r"pixelWidth:\s*(\d+)", result.stdout)
+                height = re.search(r"pixelHeight:\s*(\d+)", result.stdout)
+                if not width or not height or int(width.group(1)) <= 0 or int(height.group(1)) <= 0:
+                    raise ValueError("image size unreadable")
+                return int(width.group(1)), int(height.group(1))
+
+            src.write_bytes(base64.b64decode(image["data"], validate=True))
+            width, height = dimensions(src)
+            if width * height <= PI_IMAGE_PIXELS:
+                return image
+            scale = (float(PI_IMAGE_PIXELS) / (width * height)) ** 0.5
+            new_width = max(1, int(width * scale))
+            new_height = max(1, int(height * scale))
+
+            def convert(path, format_name):
+                subprocess.run(
+                    [binary, "--resampleHeightWidth", str(new_height), str(new_width),
+                     "-s", "format", format_name, str(src), "--out", str(path)],
+                    capture_output=True, text=True, timeout=30, check=True,
+                )
+                out_width, out_height = dimensions(path)
+                if out_width * out_height > PI_IMAGE_PIXELS:
+                    raise ValueError("image is still too large after resizing")
+                data = path.read_bytes()
+                if not data:
+                    raise ValueError("empty resize result")
+                return data
+
+            out_mime = mime
+            out = Path(tmp) / ("output." + ext)
+            if mime == "image/webp":
+                try:
+                    data = convert(out, fmt)
+                except Exception:
+                    out_mime = "image/png"
+                    data = convert(Path(tmp) / "output.png", "png")
+            else:
+                data = convert(out, fmt)
+            result = dict(image)
+            result.update(data=base64.b64encode(data).decode("ascii"), mimeType=out_mime)
+            return result
+    except Exception as exc:
+        log("Image could not be resized; using the original (%s)." % type(exc).__name__)
+        return image
 
 
 def chars_content(content):
@@ -2190,7 +2453,12 @@ class PiRunner:
 
     def _start_item(self, prompt, images, folder, write, new):
         model, desc = selected_model()
-        if images and model and model_supports_image(model) is False:
+        image_support = None
+        if images:
+            image_support = live_image_support(model)
+            if image_support is None:
+                image_support = model_supports_image(model)
+        if images and image_support is False:
             return 409, {"error": "The selected model (%s) does not accept images." % desc}
         folders = all_projects()
         if folder not in folders:
@@ -2212,6 +2480,8 @@ class PiRunner:
             self.text = ""
         SESSION_DIR.mkdir(parents=True, exist_ok=True)
         rpc = bool(images)
+        if images:
+            images = [resize_image(image) for image in images]
         try:
             args = pi_command(sess["id"], write, rpc=rpc)
             proc = subprocess.Popen(args, cwd=str(path), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -2733,11 +3003,23 @@ class PiRunner:
         return True
 
 
+def assistant_error_text(message):
+    """Return the error from one assistant message, or an empty string."""
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return ""
+    if message.get("stopReason") == "aborted":
+        return ""
+    if message.get("stopReason") == "error" or message.get("errorMessage"):
+        return str(message.get("errorMessage") or "Pi reported an error.").strip()
+    return ""
+
+
 def latest_session_error(session_id):
+    """Error of the last assistant message in the latest turn, if any."""
     path = thread_files().get(session_id)
     if path is None:
         return ""
-    last = ""
+    last = None
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except Exception:
@@ -2748,10 +3030,13 @@ def latest_session_error(session_id):
         except Exception:
             continue
         message = entry.get("message") if isinstance(entry, dict) else None
-        if isinstance(message, dict) and message.get("role") == "assistant":
-            if message.get("stopReason") == "error" or message.get("errorMessage"):
-                last = str(message.get("errorMessage") or "Pi reported an error.")
-    return last
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "user":
+            last = None
+        elif message.get("role") == "assistant":
+            last = message
+    return assistant_error_text(last) if last is not None else ""
 
 
 def snapshot():
@@ -2994,6 +3279,7 @@ def main(argv=None):
     if args.no_tailscale:
         cfg["tailscale"] = False
     init_app(cfg, start_background=True, start_scheduler=True)
+    threading.Thread(target=refresh_image_support, daemon=True).start()
 
     def _terminate(signum, frame):
         raise KeyboardInterrupt

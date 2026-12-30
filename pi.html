@@ -149,6 +149,13 @@ details.tools pre{margin:0;padding:6px 12px 10px;white-space:pre-wrap;word-break
  input,textarea,select{font-size:16px}
  .compose textarea{font-size:16px}
 }
+#selection-actions{position:fixed;z-index:1000;display:flex;gap:4px}
+#selection-actions[hidden]{display:none}
+#quote-btn,#copy-btn{padding:3px 10px;min-height:28px;font-size:12px;color:var(--green);border-color:var(--line);background:var(--panel2);box-shadow:0 4px 14px #0008;user-select:none;-webkit-user-select:none}
+.choices{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 2px}
+.choices.choices-old{display:block;font-size:12px;color:var(--muted);margin-top:8px}
+.choice-btn{padding:5px 12px;min-height:30px;font-size:13px;text-align:left;max-width:100%;white-space:normal}
+.choice-btn:hover{border-color:var(--green);color:var(--green)}
 </style>
 </head>
 <body>
@@ -237,6 +244,8 @@ details.tools pre{margin:0;padding:6px 12px 10px;white-space:pre-wrap;word-break
           <button type="button" class="secondary" id="attach-btn" title="Attach an image, or drop / paste one">📎 Image</button>
           <input type="file" id="attach-file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
           <label class="tag"><input type="checkbox" id="pi-write"> Allow writes</label>
+          <label class="tag" title="Enter sends the prompt instead of inserting a newline. Cmd/Ctrl+Enter always sends."><input type="checkbox" id="enter-send"> ⏎ sends</label>
+          <label class="tag" title="Shift+Enter sends the prompt."><input type="checkbox" id="shift-enter-send"> ⇧⏎ sends</label>
           <span class="tag" id="rights-note">Read only: Pi can inspect files but cannot change them</span>
           <button type="button" class="primary send" id="send">Send</button>
           <button type="button" class="stop-btn" id="stop" disabled>Stop</button>
@@ -249,6 +258,7 @@ details.tools pre{margin:0;padding:6px 12px 10px;white-space:pre-wrap;word-break
 <script>
 const $=id=>document.getElementById(id);
 let state=null;
+let quoteBeforeRender=null;
 const ui={project:null,sending:false,folder:null,folderTouched:false,history:null,historyId:null,historyLoading:false,historyStamp:null,restoreAttempt:null,renameId:null,renameTodoId:null,todoRunId:null,todoPlanDraft:{},threads:[],threadsRev:null,threadsLoading:false,pendingPrompt:null,attaches:[],restoring:false,restored:false,routineProject:null};
 function piPost(path,body){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})}
 function esc(t){return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -258,12 +268,17 @@ function inline(t){let s=esc(t);
  s=s.replace(/(^|[^*])\*([^*\n]+)\*/g,'$1<em>$2</em>');
  s=s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');
  return s}
-function md(text){const lines=String(text||'').replace(/\r/g,'').split('\n');let out='',i=0,para=[],list=null;
+function md(text,choices){const lines=String(text||'').replace(/\r/g,'').split('\n');let out='',i=0,para=[],list=null;
  const flushP=()=>{if(para.length){out+='<p>'+para.map(inline).join('<br>')+'</p>';para=[]}};
  const flushL=()=>{if(list){out+='</'+list+'>';list=null}};
  while(i<lines.length){const ln=lines[i];
   const fence=ln.match(/^\s*```/);
-  if(fence){flushP();flushL();const buf=[];i++;while(i<lines.length&&!/^\s*```/.test(lines[i])){buf.push(lines[i]);i++}i++;out+='<pre><code>'+esc(buf.join('\n'))+'</code></pre>';continue}
+  if(fence){flushP();flushL();const buf=[];i++;while(i<lines.length&&!/^\s*```/.test(lines[i])){buf.push(lines[i]);i++}
+   if(choices&&/^\s*```choices\s*$/.test(ln)&&i<lines.length&&/^\s*```\s*$/.test(lines[i])&&!lines.slice(i+1).some(l=>l.trim())){
+    const opts=buf.map(l=>l.trim()).filter(Boolean).map(l=>l.replace(/^(?:[-*]|\d+\.)(?:\s+|$)/,'').trim());
+    if(opts.length>=2&&opts.length<=4&&opts.every(Boolean)){i++;out+='<div class="choices choices-old">'+opts.map(o=>'<span class="choice-option">'+esc(o)+'</span>').join(' · ')+'</div>';continue}
+   }
+   i++;out+='<pre><code>'+esc(buf.join('\n'))+'</code></pre>';continue}
   const h=ln.match(/^(#{1,4})\s+(.*)$/);
   if(h){flushP();flushL();out+='<h'+h[1].length+'>'+inline(h[2])+'</h'+h[1].length+'>';i++;continue}
   if(/^\s*>\s?/.test(ln)){flushP();flushL();const buf=[];while(i<lines.length&&/^\s*>\s?/.test(lines[i])){buf.push(lines[i].replace(/^\s*>\s?/,''));i++}out+='<blockquote>'+buf.map(inline).join('<br>')+'</blockquote>';continue}
@@ -500,11 +515,11 @@ function thrMsg(t){$('thread-msg').textContent=t||''}
 
 function chatTime(ts){if(!ts)return '';const d=new Date(ts*1000),n=new Date();const hm=d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});const same=d.getFullYear()===n.getFullYear()&&d.getMonth()===n.getMonth()&&d.getDate()===n.getDate();return same?hm:d.toLocaleDateString(undefined,{day:'2-digit',month:'2-digit'})+' '+hm}
 function chatTimeFull(ts){const d=new Date(ts*1000);return d.toLocaleDateString(undefined,{day:'2-digit',month:'2-digit',year:'numeric'})+' '+d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'})}
-function itemEl(role,text,ts){const div=document.createElement('div');div.className='item '+role;const w=document.createElement('div');w.className='who';w.textContent=(role==='user'?'You':role==='error'?'Error':'Pi')+(ts?' · '+chatTime(ts):'');if(ts)w.title=chatTimeFull(ts);const b=document.createElement('div');b.className='body';if(role==='user'||role==='error')b.textContent=text;else b.innerHTML=md(text);div.append(w,b);return div}
+function itemEl(role,text,ts){const div=document.createElement('div');div.className='item '+role;const w=document.createElement('div');w.className='who';w.textContent=(role==='user'?'You':role==='error'?'Error':'Pi')+(ts?' · '+chatTime(ts):'');if(ts)w.title=chatTimeFull(ts);const b=document.createElement('div');b.className='body';if(role==='user'||role==='error')b.textContent=text;else b.innerHTML=md(text,role==='assistant');div.append(w,b);return div}
 function toolsEl(text,label){const d=document.createElement('details');d.className='tools';const s=document.createElement('summary');const t=String(text||'');s.textContent=(label||'Tools')+' · '+short(t,90);const pre=document.createElement('pre');pre.textContent=t;d.append(s,pre);return d}
 function renderChat(){const p=(state&&state.pi)||{};const box=$('history');const sc=$('scroll');const near=sc.scrollHeight-sc.scrollTop-sc.clientHeight<80;const s=p.session;const job=p.job;
  const h=ui.history&&s&&ui.historyId===s.id?ui.history:null;
- const sig=JSON.stringify([h?h.items:null,p.text,job,p.steps,s&&s.id,ui.historyId,ui.pendingPrompt&&ui.pendingPrompt.text,(ui.pendingPrompt&&ui.pendingPrompt.images)?ui.pendingPrompt.images.length:0]);if(box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
+ const sig=JSON.stringify([!!(p.running||ui.sending),h?h.items:null,p.text,job,p.steps,s&&s.id,ui.historyId,ui.pendingPrompt&&ui.pendingPrompt.text,(ui.pendingPrompt&&ui.pendingPrompt.images)?ui.pendingPrompt.images.length:0]);if(box.dataset.sig===sig)return;box.dataset.sig=sig;if(typeof quoteBeforeRender==='function')quoteBeforeRender();box.textContent='';
  if(h){(h.items||[]).forEach(it=>{if(it.role==='tools')box.appendChild(toolsEl(it.text));else box.appendChild(itemEl(it.role==='user'?'user':it.role==='error'?'error':'assistant',it.text,it.ts))})}
  const sid=s&&s.id;
  const historyReady=!!(h&&(h.items||[]).length&&job&&!job.running&&ui.historyId===sid);
@@ -519,7 +534,14 @@ function renderChat(){const p=(state&&state.pi)||{};const box=$('history');const
  if((txt||note)&&(!historyReady||(job&&job.result&&job.result!=='ok'&&!historyHasError))){const el=itemEl(job&&job.result==='error'?'error':'assistant',txt,job?(job.running?job.started:(job.finished||job.started)):null);if(note){const n=document.createElement('p');n.className=job&&job.result==='error'?'hint error':'hint';n.textContent=note;el.querySelector('.body').appendChild(n)}if(job){const w=el.querySelector('.who');w.textContent=w.textContent+' · '+(job.model_label||'')+(job.write?' · writes allowed':' · read only')}box.appendChild(el)}
  if((p.steps||[]).length){const d=toolsEl((p.steps||[]).join('\n'),'What Pi is doing ('+(p.steps||[]).length+')');let tutOpen=null;try{const v=localStorage.getItem('pibot-steps-open');if(v==='0'||v==='1')tutOpen=(v==='1')}catch(e){}d.open=(tutOpen===null?!!(job&&job.running):tutOpen);d.addEventListener('toggle',()=>{try{localStorage.setItem('pibot-steps-open',d.open?'1':'0')}catch(e){}});box.appendChild(d)}
  if(!box.childNodes.length){const e=document.createElement('div');e.className='hint';e.textContent=s&&s.thread?'Thread “'+(s.folder_label||'')+'” is open. Click the thread on the left to see the previous messages.':'Write a prompt for Pi below. Open an earlier thread from the list on the left.';box.appendChild(e)}
+ const msgs=Array.from(box.children).filter(e=>e.classList.contains('item'));const last=msgs[msgs.length-1];
+ if(last&&last.classList.contains('assistant')&&!(p.running||(job&&job.running)||ui.sending)){
+  const c=last.querySelector(':scope > .body > .choices');
+  if(c){const opts=Array.from(c.querySelectorAll('.choice-option')).map(e=>e.textContent);c.className='choices';c.textContent='';
+   opts.forEach(o=>{const b=document.createElement('button');b.type='button';b.className='secondary choice-btn';b.textContent=o;c.appendChild(b)})}
+ }
  const head=$('chat-head');head.textContent='';const t=document.createElement('span');t.textContent=s?('Conversation: '+(s.folder_label||'')+' · '+(s.turns||0)+' prompt'+((s.turns||0)===1?'':'s')):'new conversation';head.appendChild(t);const cb=compBadge(s);if(cb)head.appendChild(cb);if(s&&s.fill)head.appendChild(piFillEl(s.fill));
+ const chs=document.createElement('label');chs.className='tag';chs.style.marginLeft='auto';chs.title='A click on a choice button appends the option and sends the prompt immediately. Without the check, the option is only added to the input.';const chkc=document.createElement('input');chkc.type='checkbox';chkc.id='choice-send';try{chkc.checked=localStorage.getItem('pibot-choice-send')==='1'}catch(e){}chkc.onchange=()=>{try{localStorage.setItem('pibot-choice-send',chkc.checked?'1':'0')}catch(e){}};chs.append(chkc,document.createTextNode(' Choice sends'));head.appendChild(chs);
  if(near)scrollDown()}
 function scrollDown(force){const sc=$('scroll');sc.scrollTop=sc.scrollHeight}
 function renderQueue(p){const strip=$('queue-strip');if(!strip)return;const q=p.queue||[];
@@ -575,7 +597,10 @@ async function remember(){sndUnlock();if(runningNow()||!$('pi-write').checked)re
  try{const r=await piPost('/api/pi/remember',{write:true});let d={};try{d=await r.json()}catch{}if(r.status!==202)msg=d.error||'Remember & Compact was not started.'}catch(e){msg='No connection to PiBot.'}
  ui.sending=false;if(msg)thrMsg(msg);await refresh()}
 $('send').onclick=piSend;
-$('prompt').onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();piSend()}};
+const enterKeys=()=>{try{const k=JSON.parse(localStorage.getItem('pibot-enter-keys')||'{}');return{enter:!!k.enter,shift:!!k.shift}}catch(e){return{enter:false,shift:false}}};
+const saveEnterKeys=()=>{try{localStorage.setItem('pibot-enter-keys',JSON.stringify({enter:$('enter-send').checked,shift:$('shift-enter-send').checked}))}catch(e){}};
+(function(){const k=enterKeys();$('enter-send').checked=k.enter;$('shift-enter-send').checked=k.shift;$('enter-send').onchange=saveEnterKeys;$('shift-enter-send').onchange=saveEnterKeys})();
+$('prompt').onkeydown=e=>{if(e.key!=='Enter')return;if(e.metaKey||e.ctrlKey){e.preventDefault();piSend();return}const k=enterKeys();if(e.shiftKey?k.shift:k.enter){e.preventDefault();piSend()}};
 $('stop').onclick=async()=>{try{await piPost('/api/pi/stop')}catch{}await refresh()};
 function threadFormClose(){$('thread-form').hidden=true;$('thread-name').value='';$('thread-form-msg').textContent=''}
 $('new-thread').onclick=()=>{if(runningNow()||!ui.project)return;const f=$('thread-form');if(!f.hidden){threadFormClose();return}f.hidden=false;$('thread-form-msg').textContent='';$('thread-name').focus()};
@@ -636,6 +661,167 @@ if(Date.now()-began>20000){pibotRestart.busy=false;pibotRestartMsg(ok?'Restart w
 setTimeout(poll,300)};
 setTimeout(poll,1200)}
 if($('pibot-restart')){$('pibot-restart').onclick=pibotRestartClick;pibotRestartSync()}
+(()=>{
+ const hist=$('history'),input=$('prompt');
+ const btn=document.createElement('div');
+ btn.id='selection-actions';btn.hidden=true;
+ const quoteBtn=document.createElement('button'),copyBtn=document.createElement('button');
+ quoteBtn.type='button';quoteBtn.id='quote-btn';quoteBtn.className='secondary';quoteBtn.textContent='Quote';
+ copyBtn.type='button';copyBtn.id='copy-btn';copyBtn.className='secondary';copyBtn.textContent='Copy';
+ btn.append(quoteBtn,copyBtn);document.body.appendChild(btn);
+ let copyText='',copying=false,feedbackTimer=null;
+ let saved='',dragging=false,orphaned=false,thread=null,dismissed=null,timer=null;
+ const currentThread=()=>{const s=state&&state.pi&&state.pi.session;return s?s.id:null};
+ const hide=()=>{btn.hidden=true;saved='';copyText='';orphaned=false;copying=false;clearTimeout(feedbackTimer);feedbackTimer=null;copyBtn.textContent='Copy'};
+ const same=(a,b)=>!!(a&&b&&a.startContainer===b.startContainer&&a.startOffset===b.startOffset&&a.endContainer===b.endContainer&&a.endOffset===b.endOffset);
+ const dismiss=()=>{
+  clearTimeout(timer);
+  const sel=window.getSelection();
+  dismissed=sel&&sel.rangeCount&&!sel.isCollapsed?sel.getRangeAt(0).cloneRange():null;
+  hide();
+ };
+ function edge(range,end){
+  const n=end?range.endContainer:range.startContainer,off=end?range.endOffset:range.startOffset;
+  const dive=x=>{while(x&&x.nodeType===1&&x.childNodes.length)x=x.childNodes[end?x.childNodes.length-1:0];return x};
+  if(!end){
+   if(n.nodeType!==1)return n;
+   if(off<n.childNodes.length)return dive(n.childNodes[off]);
+  }else if(off>0){
+   return n.nodeType===1?dive(n.childNodes[off-1]):n;
+  }
+  for(let c=n;c&&c!==document.body;c=c.parentNode){
+   const sib=end?c.previousSibling:c.nextSibling;
+   if(sib)return dive(sib);
+  }
+  return n;
+ }
+ function allowed(range){
+  if(!hist.contains(edge(range,false))||!hist.contains(edge(range,true)))return false;
+  return Array.from(hist.querySelectorAll(':scope > .item > .body')).some(b=>range.intersectsNode(b));
+ }
+ function update(){
+  if(dragging||copying||feedbackTimer)return;
+  const sel=window.getSelection();
+  if(!sel||sel.rangeCount===0||sel.isCollapsed){
+   if(orphaned&&thread===currentThread())return;
+   dismissed=null;hide();return;
+  }
+  const range=sel.getRangeAt(0);
+  if(same(dismissed,range)){hide();return}
+  dismissed=null;
+  const active=document.activeElement;
+  if(active&&(active.tagName==='TEXTAREA'||active.tagName==='INPUT')&&active.contains(range.commonAncestorContainer)){hide();return}
+  if(!allowed(range)){hide();return}
+  const text=sel.toString().replace(/\r\n?/g,'\n').replace(/^\n+|\n+$/g,'');
+  if(!text.trim()){hide();return}
+  const rects=Array.from(range.getClientRects()).filter(r=>r.width>0&&r.height>0);
+  const backward=sel.focusNode===range.startContainer&&sel.focusOffset===range.startOffset;
+  const rect=rects.length?(backward?rects[0]:rects[rects.length-1]):range.getBoundingClientRect();
+  if(!rect.width&&!rect.height){hide();return}
+  saved=text;copyText=sel.toString();orphaned=false;thread=currentThread();
+  btn.hidden=false;
+  const bw=btn.offsetWidth,bh=btn.offsetHeight;
+  let top=rect.top-bh-6;
+  if(top<6)top=rect.bottom+6;
+  const left=Math.max(6,Math.min(window.innerWidth-bw-6,rect.left+rect.width/2-bw/2));
+  top=Math.max(6,Math.min(window.innerHeight-bh-6,top));
+  btn.style.left=left+'px';btn.style.top=top+'px';
+ }
+ const schedule=()=>{clearTimeout(timer);timer=setTimeout(update,0)};
+ quoteBeforeRender=()=>{
+  if(thread!==currentThread()){dismissed=null;hide();return}
+  if(!btn.hidden)orphaned=true;
+ };
+ document.addEventListener('pointerdown',e=>{
+  if(btn.contains(e.target))return;
+  clearTimeout(timer);dismissed=null;hide();
+  dragging=e.pointerType!=='touch';
+ },true);
+ document.addEventListener('pointerup',e=>{
+  dragging=false;
+  if(!btn.contains(e.target))schedule();
+ },true);
+ document.addEventListener('pointercancel',()=>{dragging=false;schedule()},true);
+ document.addEventListener('selectionchange',schedule);
+ document.addEventListener('keydown',e=>{
+  dragging=false;
+  if(e.key==='Escape'){dismiss();return}
+  if(!btn.hidden||dismissed){
+   if(e.shiftKey||(e.metaKey||e.ctrlKey)||e.key.startsWith('Arrow'))dismissed=null;
+   else if(orphaned&&e.target!==btn)hide();
+  }
+ },true);
+ document.addEventListener('scroll',()=>{
+  if(!btn.hidden||dragging)dismiss();
+  else{
+   const sel=window.getSelection();
+   if(sel&&sel.rangeCount&&!sel.isCollapsed&&hist.contains(sel.getRangeAt(0).commonAncestorContainer))dismiss();
+  }
+ },true);
+ window.addEventListener('resize',dismiss);
+ btn.addEventListener('mousedown',e=>e.preventDefault());
+ quoteBtn.addEventListener('click',()=>{
+  if(btn.hidden||!saved)return;
+  const quote=saved.split('\n').map(l=>'> '+l).join('\n')+'\n\n';
+  let before=input.value;
+  if(before.length)before+=before.endsWith('\n\n')?'':before.endsWith('\n')?'\n':'\n\n';
+  input.value=before+quote;
+  dismiss();
+  const sel=window.getSelection();if(sel)sel.removeAllRanges();
+  dismissed=null;
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+  input.focus({preventScroll:true});
+  input.setSelectionRange(input.value.length,input.value.length);
+  input.scrollTop=input.scrollHeight;
+ });
+ function legacyCopy(text){
+  const sel=window.getSelection();
+  const ranges=[];
+  if(sel)for(let i=0;i<sel.rangeCount;i++)ranges.push(sel.getRangeAt(i).cloneRange());
+  const prev=document.activeElement;
+  const ta=document.createElement('textarea');
+  ta.value=text;ta.setAttribute('readonly','');
+  ta.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none;font-size:16px;';
+  document.body.appendChild(ta);
+  let ok=false;
+  try{ta.focus({preventScroll:true});ta.select();ta.setSelectionRange(0,ta.value.length);ok=document.execCommand('copy')}
+  catch(e){ok=false}
+  finally{
+   ta.remove();
+   try{if(prev&&prev!==document.body&&prev.isConnected&&typeof prev.focus==='function')prev.focus({preventScroll:true})}catch(e){}
+   if(sel){sel.removeAllRanges();ranges.forEach(r=>{if(r.commonAncestorContainer.isConnected)sel.addRange(r)})}
+  }
+  return ok;
+ }
+ copyBtn.addEventListener('click',async()=>{
+  if(btn.hidden||!copyText||copying||feedbackTimer)return;
+  const text=copyText;
+  copying=true;
+  let ok=false;
+  try{
+   if(navigator.clipboard&&navigator.clipboard.writeText){
+    try{await navigator.clipboard.writeText(text);ok=true}
+    catch(e){ok=legacyCopy(text)}
+   }else ok=legacyCopy(text);
+  }catch(e){ok=false}
+  if(!copying||btn.hidden)return;
+  copying=false;
+  if(!ok)copyBtn.textContent='Copy failed';
+  else copyBtn.textContent='Copied';
+  feedbackTimer=setTimeout(()=>{feedbackTimer=null;dismiss()},ok?1000:1800);
+ });
+})();
+$('history').addEventListener('click',e=>{
+ const b=e.target.closest('.choice-btn');if(!b||!$('history').contains(b))return;
+ const input=$('prompt');const before=input.value;
+ input.value=before?before+(before.endsWith('\n')?'':'\n')+b.textContent:b.textContent;
+ input.dispatchEvent(new Event('input',{bubbles:true}));
+ input.focus({preventScroll:true});
+ input.setSelectionRange(input.value.length,input.value.length);
+ input.scrollTop=input.scrollHeight;
+ let autoSend=false;try{autoSend=localStorage.getItem('pibot-choice-send')==='1'}catch(e){}
+ if(autoSend)piSend();
+});
 </script>
 </body>
 </html>
