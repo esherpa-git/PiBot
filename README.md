@@ -78,7 +78,9 @@ Runtime files live under `data/` by default and are gitignored.
 
 ## ToDos
 
-Open a project and a thread, then click **+ ToDo**. Pi reads that chat and stores a title plus a self-contained task in `data/todos.json`. The list shows only the selected project. **Run now** starts the ToDo in a new thread and restores the previous session afterwards. If Pi is busy, the ToDo is queued and the list shows **queued** instead of **Run now**. Writes stay off unless **Allow writes** is checked at the moment you click **Run now**.
+Open a project and a thread, then click **+ ToDo**. Pi reads that chat and stores a title plus a self-contained task in `data/todos.json`. The list shows only the selected project. **Run now** starts the ToDo in a new thread and restores the previous session afterwards. If Pi is busy, the ToDo is queued and the list shows **queued** instead of **Run now**. Writes stay off unless **Allow writes** is checked at the moment you click **Run now** or **Plan**.
+
+**Plan** schedules one automatic run at a local date and time. The due time is consumed when that run starts, so a failure, stop, or restart does not retry it. A successful manual run also prevents the automatic run. A failed automatic run stays open, stores the error on the ToDo, and marks the new thread unread.
 
 ## Tests
 

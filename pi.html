@@ -249,7 +249,7 @@ details.tools pre{margin:0;padding:6px 12px 10px;white-space:pre-wrap;word-break
 <script>
 const $=id=>document.getElementById(id);
 let state=null;
-const ui={project:null,sending:false,folder:null,folderTouched:false,history:null,historyId:null,historyLoading:false,historyStamp:null,restoreAttempt:null,renameId:null,renameTodoId:null,threads:[],threadsRev:null,threadsLoading:false,pendingPrompt:null,attaches:[],restoring:false,restored:false,routineProject:null};
+const ui={project:null,sending:false,folder:null,folderTouched:false,history:null,historyId:null,historyLoading:false,historyStamp:null,restoreAttempt:null,renameId:null,renameTodoId:null,todoRunId:null,todoPlanDraft:{},threads:[],threadsRev:null,threadsLoading:false,pendingPrompt:null,attaches:[],restoring:false,restored:false,routineProject:null};
 function piPost(path,body){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})}
 function esc(t){return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function inline(t){let s=esc(t);
@@ -434,16 +434,22 @@ function threadTitle(id){const t=(ui.threads||[]).find(x=>x&&x.id===id);return t
 async function todoAct(action,key){let msg='';let queued=false;try{const r=await piPost('/api/pi/todos',{action:action,key:key,write:!!$('pi-write').checked});let d={};try{d=await r.json()}catch{}if(r.status===202&&d.queued)queued=true;else if(!(r.ok||r.status===200||r.status===202))msg=d.error||'The ToDo could not be updated.'}catch(e){msg='No connection to PiBot.'}
  if(msg)thrMsg(msg);else thrMsg(queued?'ToDo queued. It will start when Pi is free.':'');
  await refresh();renderToDos((state&&state.pi)||{})}
+function todoDueDefault(){const n=new Date();const d=new Date(n);d.setHours(22,0,0,0);if(d<=n)d.setDate(d.getDate()+1);return {date:d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'),time:'22:00'}}
+function todoDueFmt(iso){if(!iso)return '';const d=new Date(iso);if(isNaN(d.getTime()))return String(iso);return d.toLocaleString(undefined,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}
 function renderToDos(p,force){const box=$('todos');if(!box)return;const ts=(p.todos||[]).filter(t=>t&&t.folder===ui.folder);const job=p.job;
- const sig=JSON.stringify([ts,ui.folder,job?job.kind:null,job?job.todo:null,job?!!job.running:false,((p.queue||[]).filter(x=>x&&x.kind==='todo').map(x=>x.todo_key||'').join('|')),ui.renameTodoId,p.todos_error]);if(!force&&box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
+ box.querySelectorAll('input[data-todo-date]').forEach(inp=>{const key=inp.getAttribute('data-todo-date');const time=box.querySelector('input[data-todo-time="'+key+'"]');ui.todoPlanDraft[key]={date:inp.value,time:time?time.value:''}});
+ const sig=JSON.stringify([ts,ui.folder,job?job.kind:null,job?job.todo:null,job?!!job.running:false,ui.todoRunId,((p.queue||[]).filter(x=>x&&x.kind==='todo').map(x=>x.todo_key||'').join('|')),ui.renameTodoId,p.todos_error]);if(!force&&box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
  if(p.todos_error){const e=document.createElement('div');e.className='msg';e.textContent=p.todos_error;box.appendChild(e)}
  if(!ts.length){const e=document.createElement('div');e.className='empty';e.textContent='No ToDos yet. Click + ToDo and Pi will create one from the open chat.';box.appendChild(e)}
- ts.slice().sort((a,b)=>Number(b.created||0)-Number(a.created||0)).forEach(t=>{const done=t.status==='done';const running=!!(job&&job.running&&job.kind==='todo'&&job.todo===t.key);const queued=!!((p.queue||[]).some(x=>x&&x.kind==='todo'&&x.todo_key===t.key));
+ ts.slice().sort((a,b)=>Number(b.created||0)-Number(a.created||0)).forEach(t=>{const done=t.status==='done';const running=!!(job&&job.running&&job.kind==='todo'&&job.todo===t.key);const qit=(p.queue||[]).find(x=>x&&x.kind==='todo'&&x.todo_key===t.key);const queued=!!qit;const mayWrite=running?!!(job&&job.write):(qit?!!qit.write:t.allow_write===true);
   const row=document.createElement('div');row.className='thread'+(done?' todo-done':'');
   const head=document.createElement('div');head.className='thread-title';head.textContent=(done?'✓ ':'')+(t.title?short(t.title,80):short(t.text||'(no text)',120));
   head.title=(t.text||'')+(t.thread?(threadTitle(t.thread)?'\nFrom thread: '+threadTitle(t.thread):'\nFrom thread '+t.thread):'');
   const meta=document.createElement('div');meta.className='thread-meta';const st=document.createElement('span');
-  st.textContent=done?('done'+(t.completed?' · '+thrDate(t.completed):'')):(running?'running…':(queued?'queued — starts when Pi is free':'open · saved '+thrDate(t.created)));
+  let status=done?('done'+(t.completed?' · '+thrDate(t.completed):'')):(running?'running…':(queued?'queued — starts when Pi is free':(t.due&&!t.consumed?'open · scheduled '+todoDueFmt(t.due):'open · saved '+thrDate(t.created))));
+  if(!done)status+=mayWrite?' · writes allowed':' · read only';
+  if(!done&&t.last_error)status+=' · error: '+short(t.last_error,70);
+  st.textContent=status;if(t.last_error)st.title=t.last_error;
   meta.appendChild(st);row.append(head,meta);
   if(ui.renameTodoId===t.key){
    const rr=document.createElement('div');rr.className='rename';const inp=document.createElement('input');inp.type='text';inp.maxLength=60;inp.value=t.title||'';inp.placeholder='Title';
@@ -451,10 +457,32 @@ function renderToDos(p,force){const box=$('todos');if(!box)return;const ts=(p.to
    inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();todoRename(t.key,inp.value)}if(e.key==='Escape'){ui.renameTodoId=null;renderToDos(p,true)}};
    rr.append(inp,ok);row.appendChild(rr);box.appendChild(row);return}
   const a=document.createElement('div');a.className='thread-actions';
-  if(!done&&!running&&!queued){const run=document.createElement('button');run.type='button';run.className='secondary';run.textContent='Run now';run.title=$('pi-write').checked?'Run in its own thread with writes allowed. If Pi is busy, the ToDo is queued.':'Run in its own thread, read only. If Pi is busy, the ToDo is queued.';run.onclick=()=>todoAct('run',t.key);a.appendChild(run)}
+  if(!done&&!running&&!queued){const run=document.createElement('button');run.type='button';run.className='secondary';run.textContent='Run now';run.title='Run now, or choose a time for one automatic run.';run.onclick=()=>{ui.todoRunId=(ui.todoRunId===t.key?null:t.key);renderToDos(p,true)};a.appendChild(run)}
+  if(!done&&t.due){const rm=document.createElement('button');rm.type='button';rm.className='secondary';rm.textContent='Remove time';rm.title=queued?'Remove the schedule. A run that is already queued still starts.':'Remove the scheduled time.';rm.onclick=()=>todoPlan(t.key,'');a.appendChild(rm)}
   const rn=document.createElement('button');rn.type='button';rn.className='secondary';rn.textContent='Rename';rn.onclick=()=>{ui.renameTodoId=t.key;renderToDos(p,true)};
   const del=document.createElement('button');del.type='button';del.className='secondary';del.textContent='Delete';del.onclick=()=>{if(confirm('Delete ToDo “'+(t.title||short(t.text||'',80))+'”?'))todoAct('delete',t.key)};
-  a.append(rn,del);row.appendChild(a);box.appendChild(row)})}
+  a.append(rn,del);row.appendChild(a);
+  if(ui.todoRunId===t.key&&!done&&!running&&!queued){const f=document.createElement('div');f.className='project-form';f.style.marginTop='6px';
+   const lab=document.createElement('label');lab.className='tag';lab.textContent='Time for one automatic run';f.appendChild(lab);
+   const plan=document.createElement('div');plan.className='routine-plan';
+   const dInp=document.createElement('input');dInp.type='date';dInp.title='Date';dInp.setAttribute('data-todo-date',t.key);
+   const tInp=document.createElement('input');tInp.type='time';tInp.title='Time';tInp.setAttribute('data-todo-time',t.key);
+   const draft=ui.todoPlanDraft[t.key];
+   if(draft&&draft.date){dInp.value=draft.date;tInp.value=draft.time||''}
+   else if(t.due&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(t.due))){dInp.value=String(t.due).slice(0,10);tInp.value=String(t.due).slice(11,16)}
+   else{const def=todoDueDefault();dInp.value=def.date;tInp.value=def.time}
+   const remember=()=>{ui.todoPlanDraft[t.key]={date:dInp.value,time:tInp.value}};dInp.oninput=remember;tInp.oninput=remember;
+   plan.append(dInp,tInp);f.appendChild(plan);
+   const btns=document.createElement('div');btns.className='side-head';
+   const nowBtn=document.createElement('button');nowBtn.type='button';nowBtn.className='secondary';nowBtn.textContent='Run now';nowBtn.onclick=()=>{ui.todoRunId=null;todoAct('run',t.key)};
+   const planBtn=document.createElement('button');planBtn.type='button';planBtn.className='secondary';planBtn.textContent='Plan';planBtn.onclick=()=>{if(!dInp.value||!tInp.value){thrMsg('Choose a date and time, or use Run now.');return}todoPlan(t.key,dInp.value+'T'+tInp.value)};
+   btns.append(nowBtn,planBtn);
+   if(t.due){const rmBtn=document.createElement('button');rmBtn.type='button';rmBtn.className='secondary';rmBtn.textContent='Remove time';rmBtn.onclick=()=>todoPlan(t.key,'');btns.appendChild(rmBtn)}
+   const cancelBtn=document.createElement('button');cancelBtn.type='button';cancelBtn.className='secondary';cancelBtn.textContent='Cancel';cancelBtn.onclick=()=>{ui.todoRunId=null;renderToDos(p,true)};btns.appendChild(cancelBtn);
+   f.appendChild(btns);row.appendChild(f);setTimeout(()=>f.scrollIntoView({block:'nearest'}),0)}
+  box.appendChild(row)})}
+async function todoPlan(key,iso){let msg='';try{const r=await piPost('/api/pi/todos',{action:'plan',key:key,due:iso||'',allow_write:!!$('pi-write').checked});let d={};try{d=await r.json()}catch{}if(!(r.ok&&d.ok))msg=d.error||'The time was not saved.'}catch(e){msg='No connection to PiBot.'}
+ if(msg){thrMsg(msg);return}thrMsg(iso?'ToDo scheduled for '+todoDueFmt(iso)+'.':'Scheduled time removed.');ui.todoRunId=null;delete ui.todoPlanDraft[key];await refresh();renderToDos((state&&state.pi)||{},true)}
 async function todoRename(key,title){title=String(title||'').trim();if(!title){thrMsg('The title must not be empty.');return}
  let msg='';try{const r=await piPost('/api/pi/todos',{action:'rename',key:key,title:title});let d={};try{d=await r.json()}catch{}if(!(r.ok&&d.ok))msg=d.error||'The title was not saved.'}catch(e){msg='No connection to PiBot.'}
  if(msg){thrMsg(msg);return}thrMsg('');ui.renameTodoId=null;await refresh();renderToDos((state&&state.pi)||{},true)}
