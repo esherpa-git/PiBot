@@ -1,5 +1,5 @@
 #!/bin/sh
-# Restart the PiBot server. Called by the Restart PiBot button (POST /api/pibot/restart).
+# Restart the PiToresk server. Called by the Restart PiToresk button (POST /api/pibot/restart).
 cd "$(dirname "$0")" || exit 1
 
 PORT="${PIBOT_PORT:-8760}"
@@ -10,7 +10,7 @@ if [ -z "$PYTHON" ]; then
   exit 1
 fi
 
-# Find running PiBot servers with POSIX ps rather than pgrep.
+# Find running PiToresk servers with POSIX ps rather than pgrep.
 # pgrep excludes its own ancestors by default, and this script is a child of
 # server.py when started from the UI button, so pgrep would miss the live server.
 pibot_pids() {

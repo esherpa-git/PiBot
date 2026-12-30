@@ -277,12 +277,12 @@ class ApiTests(PiBotTestCase):
     def test_ui_and_manifest(self):
         status, body = self.request("GET", "/", origin=False)
         self.assertEqual(status, 200)
-        self.assertIn(b"PiBot", body)
+        self.assertIn(b"PiToresk", body)
         status, body = self.request("GET", "/pi.html", origin=False)
         self.assertEqual(status, 200)
         status, data = self.request("GET", "/manifest.webmanifest", origin=False)
         self.assertEqual(status, 200)
-        self.assertEqual(data["name"], "PiBot")
+        self.assertEqual(data["name"], "PiToresk")
         self.assertEqual(data["start_url"], "/")
 
     def test_state_and_origin_protection(self):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect PiBot, the Pi CLI, and configured model endpoints.
+"""Inspect PiToresk, the Pi CLI, and configured model endpoints.
 
 Python 3.9+ standard library only. Never prints API keys.
 """
@@ -345,7 +345,7 @@ def format_run_error(summary, detail="", hint=""):
 
 
 def print_report(status):
-    print("PiBot check")
+    print("PiToresk check")
     print("Python: %s%s" % (status["python"], "" if status["python_ok"] else " (need 3.9+)"))
     if status["pi_found"]:
         print("Pi CLI: %s (%s)" % (status["pi_bin"], status["pi_version"] or "version unknown"))
@@ -390,7 +390,7 @@ def print_report(status):
         else:
             print("No reachable alternative was found. Start a model server, then run this check again.")
     port_state = "free" if status["port_free"] else "already in use"
-    print("PiBot port %s:%s is %s." % (status["config"]["host"], status["config"]["port"], port_state))
+    print("PiToresk port %s:%s is %s." % (status["config"]["host"], status["config"]["port"], port_state))
 
 
 def write_config(provider, model, config_path=None, assume_yes=False):
@@ -495,7 +495,7 @@ def server_url(status):
 
 def start_server(status):
     url = server_url(status)
-    print("Starting PiBot at %s" % url)
+    print("Starting PiToresk at %s" % url)
     print("Press Ctrl+C to stop.")
     cmd = [
         sys.executable, str(ROOT / "server.py"),
@@ -511,7 +511,7 @@ def start_server(status):
 def offer_start(status, start=False, no_start=False, interactive=None):
     blockers = start_blockers(status)
     if blockers:
-        print("PiBot was not started. Fix the following first:")
+        print("PiToresk was not started. Fix the following first:")
         for item in blockers:
             print("  - " + item)
         return False
@@ -524,7 +524,7 @@ def offer_start(status, start=False, no_start=False, interactive=None):
         return True
     if not interactive:
         return False
-    answer = input("Start PiBot now on %s ? [Y/n] " % server_url(status)).strip().lower()
+    answer = input("Start PiToresk now on %s ? [Y/n] " % server_url(status)).strip().lower()
     if answer in ("", "y", "yes"):
         start_server(status)
         return True
@@ -532,14 +532,14 @@ def offer_start(status, start=False, no_start=False, interactive=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Check PiBot, Pi, and model endpoints")
+    parser = argparse.ArgumentParser(description="Check PiToresk, Pi, and model endpoints")
     parser.add_argument("--config", default=None, help="Path to config.json")
     parser.add_argument("--agent-dir", default=None, help="Pi agent directory (default ~/.pi/agent)")
     parser.add_argument("--json", action="store_true", help="Print machine-readable status")
     parser.add_argument("--yes", action="store_true", help="Accept the first reachable model without prompting")
     parser.add_argument("--no-prompt", action="store_true", help="Do not offer to write config.json")
-    parser.add_argument("--start", action="store_true", help="Start PiBot if every check passed")
-    parser.add_argument("--no-start", action="store_true", help="Do not offer to start PiBot")
+    parser.add_argument("--start", action="store_true", help="Start PiToresk if every check passed")
+    parser.add_argument("--no-start", action="store_true", help="Do not offer to start PiToresk")
     args = parser.parse_args(argv)
     status = collect_status(args.config, args.agent_dir)
     if args.json:
