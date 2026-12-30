@@ -151,7 +151,24 @@ details.tools pre{margin:0;padding:6px 12px 10px;white-space:pre-wrap;word-break
 }
 #selection-actions{position:fixed;z-index:1000;display:flex;gap:4px}
 #selection-actions[hidden]{display:none}
-#quote-btn,#copy-btn{padding:3px 10px;min-height:28px;font-size:12px;color:var(--green);border-color:var(--line);background:var(--panel2);box-shadow:0 4px 14px #0008;user-select:none;-webkit-user-select:none}
+#quote-btn,#copy-btn,#explain-btn{padding:3px 10px;min-height:28px;font-size:12px;color:var(--green);border-color:var(--line);background:var(--panel2);box-shadow:0 4px 14px #0008;user-select:none;-webkit-user-select:none}
+.project-path-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.project-form .project-path-row input{flex:1 1 140px;min-width:0;width:auto}
+.project-path-row button{padding:6px 8px;font-size:12px;white-space:nowrap;flex:0 0 auto}
+#folder-browser{position:fixed;z-index:1001;top:50%;left:50%;transform:translate(-50%,-50%);width:min(460px,calc(100vw - 24px));max-height:calc(100vh - 24px);display:flex;flex-direction:column;gap:8px;padding:14px;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 40px #000b}
+#folder-browser[hidden]{display:none}
+#folder-browser .fb-row{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+#folder-browser button{padding:4px 9px;min-height:30px;font-size:13px}
+#fb-crumbs{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted)}
+#fb-crumbs button{background:none;border:0;color:var(--cyan);padding:1px 3px;min-height:22px;font:inherit;word-break:break-all}
+#fb-crumbs button:hover{text-decoration:underline}
+#fb-list{display:flex;flex-direction:column;gap:2px;overflow:auto;min-height:100px;max-height:45vh;border:1px solid var(--line);border-radius:8px;padding:4px;background:var(--panel2)}
+#fb-list button{text-align:left;background:none;border:0;word-break:break-word}
+#fb-list button:hover{background:#55f2ad18;color:var(--green)}
+#fb-list .fb-empty{padding:8px;color:var(--muted);font-size:13px}
+#folder-browser .fb-actions{justify-content:flex-end}
+#fb-new-row[hidden]{display:none}
+#fb-new-name{flex:1;min-width:120px}
 .choices{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 2px}
 .choices.choices-old{display:block;font-size:12px;color:var(--muted);margin-top:8px}
 .choice-btn{padding:5px 12px;min-height:30px;font-size:13px;text-align:left;max-width:100%;white-space:normal}
@@ -177,7 +194,7 @@ details.tools pre{margin:0;padding:6px 12px 10px;white-space:pre-wrap;word-break
       <label class="tag" for="project-title">Title</label>
       <input type="text" id="project-title" maxlength="60" placeholder="e.g. Notes">
       <label class="tag" for="project-path">Path</label>
-      <input type="text" id="project-path" maxlength="1000" placeholder="/home/you/projects/notes or ~/projects/notes">
+      <div class="project-path-row"><input type="text" id="project-path" maxlength="1000" placeholder="/home/you/projects/notes or ~/projects/notes"><button type="button" class="secondary" id="project-browse">Choose folder…</button></div>
       <div class="side-head"><button type="button" class="secondary" id="project-save">Save</button><button type="button" class="secondary" id="project-cancel">Cancel</button></div>
       <div class="msg" id="project-msg"></div>
     </div>
@@ -649,26 +666,32 @@ function pibotRestartSync(){const b=$('pibot-restart');if(!b)return;const busyPi
 function pibotRestartMsg(msg,cls){const out=$('pibot-restart-msg');if(!out)return;out.textContent=msg;out.classList.remove('ok','error');if(cls)out.classList.add(cls)}
 async function pibotRestartClick(){const b=$('pibot-restart');if(!b||pibotRestart.busy)return;
 if(runningNow()){pibotRestartMsg('Pi is working — restart after the current job finishes.','error');pibotRestartSync();return}
-pibotRestart.busy=true;b.disabled=true;pibotRestartMsg('PiBot is restarting…');
+pibotRestart.busy=true;b.disabled=true;pibotRestartMsg('Restarting PiBot…');
 let rejected=false;try{const r=await piPost('/api/pibot/restart',{});let d={};try{d=await r.json()}catch(e){}
 if(r.status!==202){rejected=true;pibotRestartMsg(d.error||'Restart was not started.','error')}}catch(e){}
 if(rejected){pibotRestart.busy=false;pibotRestartSync();return}
-const began=Date.now();let sawDown=false;
-const poll=async()=>{let ok=false,data=null;try{const r=await fetch('/api/state',{cache:'no-store'});if(r.ok){data=await r.json();ok=true}}catch(e){}
+const began=Date.now();let sawDown=false,finished=false;
+const overall=setTimeout(()=>{if(finished)return;finished=true;pibotRestart.busy=false;pibotRestartMsg('PiBot is still not responding after 60 seconds. Please reload the page manually.','error');pibotRestartSync()},60000);
+const poll=async()=>{if(finished)return;let ok=false;
+const ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+const abort=ctrl?setTimeout(()=>ctrl.abort(),2000):null;
+try{const r=await fetch('/manifest.webmanifest',{cache:'no-store',signal:ctrl?ctrl.signal:undefined});ok=r.ok}catch(e){}
+if(abort)clearTimeout(abort);
+if(finished)return;
 if(!ok)sawDown=true;
-if(ok&&sawDown){pibotRestart.busy=false;try{render(data)}catch(e){}pibotRestartMsg('PiBot restarted','ok');pibotRestartSync();return}
-if(Date.now()-began>20000){pibotRestart.busy=false;pibotRestartMsg(ok?'Restart was not detected. Please reload the page.':'PiBot is not responding yet. Please reload the page.','error');pibotRestartSync();return}
-setTimeout(poll,300)};
-setTimeout(poll,1200)}
+if(ok&&(sawDown||Date.now()-began>=1500)){finished=true;clearTimeout(overall);pibotRestartMsg('PiBot restarted. Reloading the page…','ok');location.reload();return}
+setTimeout(poll,1000)};
+setTimeout(poll,1000)}
 if($('pibot-restart')){$('pibot-restart').onclick=pibotRestartClick;pibotRestartSync()}
 (()=>{
  const hist=$('history'),input=$('prompt');
  const btn=document.createElement('div');
  btn.id='selection-actions';btn.hidden=true;
- const quoteBtn=document.createElement('button'),copyBtn=document.createElement('button');
+ const quoteBtn=document.createElement('button'),copyBtn=document.createElement('button'),explainBtn=document.createElement('button');
  quoteBtn.type='button';quoteBtn.id='quote-btn';quoteBtn.className='secondary';quoteBtn.textContent='Quote';
  copyBtn.type='button';copyBtn.id='copy-btn';copyBtn.className='secondary';copyBtn.textContent='Copy';
- btn.append(quoteBtn,copyBtn);document.body.appendChild(btn);
+ explainBtn.type='button';explainBtn.id='explain-btn';explainBtn.className='secondary';explainBtn.textContent='Explain';
+ btn.append(quoteBtn,copyBtn,explainBtn);document.body.appendChild(btn);
  let copyText='',copying=false,feedbackTimer=null;
  let saved='',dragging=false,orphaned=false,thread=null,dismissed=null,timer=null;
  const currentThread=()=>{const s=state&&state.pi&&state.pi.session;return s?s.id:null};
@@ -760,9 +783,9 @@ if($('pibot-restart')){$('pibot-restart').onclick=pibotRestartClick;pibotRestart
  },true);
  window.addEventListener('resize',dismiss);
  btn.addEventListener('mousedown',e=>e.preventDefault());
- quoteBtn.addEventListener('click',()=>{
+ const insertQuote=(explain)=>{
   if(btn.hidden||!saved)return;
-  const quote=saved.split('\n').map(l=>'> '+l).join('\n')+'\n\n';
+  const quote=saved.split('\n').map(l=>'> '+l).join('\n')+'\n\n'+(explain?'Please explain this.':'');
   let before=input.value;
   if(before.length)before+=before.endsWith('\n\n')?'':before.endsWith('\n')?'\n':'\n\n';
   input.value=before+quote;
@@ -773,6 +796,13 @@ if($('pibot-restart')){$('pibot-restart').onclick=pibotRestartClick;pibotRestart
   input.focus({preventScroll:true});
   input.setSelectionRange(input.value.length,input.value.length);
   input.scrollTop=input.scrollHeight;
+ };
+ quoteBtn.addEventListener('click',()=>insertQuote(false));
+ explainBtn.addEventListener('click',()=>{
+  if(btn.hidden||!saved)return;
+  insertQuote(true);
+  let autoSend=false;try{autoSend=localStorage.getItem('pibot-choice-send')==='1'}catch(e){}
+  if(autoSend)piSend();
  });
  function legacyCopy(text){
   const sel=window.getSelection();
@@ -822,6 +852,96 @@ $('history').addEventListener('click',e=>{
  let autoSend=false;try{autoSend=localStorage.getItem('pibot-choice-send')==='1'}catch(e){}
  if(autoSend)piSend();
 });
+(()=>{
+ const input=$('project-path'),form=$('project-form'),opener=$('project-browse');
+ const box=document.createElement('div');box.id='folder-browser';box.hidden=true;
+ box.setAttribute('role','dialog');box.setAttribute('aria-label','Choose folder');
+ box.innerHTML='<div class="fb-row"><button type="button" class="secondary" id="fb-up" title="Parent folder" aria-label="Parent folder">↑</button><button type="button" class="secondary" data-fb="home">Home</button><button type="button" class="secondary" data-fb="desktop">Desktop</button><button type="button" class="secondary" id="fb-shortcut" hidden></button><button type="button" class="secondary" id="fb-new">New folder</button></div>'+
+ '<div class="fb-row" id="fb-crumbs"></div><div class="msg" id="fb-msg" role="status"></div><div id="fb-list"></div>'+
+ '<div class="fb-row" id="fb-new-row" hidden><input type="text" id="fb-new-name" maxlength="255" placeholder="New folder name" aria-label="New folder name"><button type="button" class="primary" id="fb-new-create">Create</button><button type="button" class="secondary" id="fb-new-cancel">Cancel</button></div>'+
+ '<div class="fb-row fb-actions"><button type="button" class="secondary" id="fb-close">Close</button><button type="button" class="primary" id="fb-choose">Select this folder</button></div>';
+ document.body.appendChild(box);
+ const up=$('fb-up'),crumbs=$('fb-crumbs'),list=$('fb-list'),msg=$('fb-msg'),choose=$('fb-choose'),shortcut=$('fb-shortcut');
+ let current=null,seq=0,creating=false;
+ const newBtn=$('fb-new'),newRow=$('fb-new-row'),newName=$('fb-new-name'),newCreate=$('fb-new-create');
+ const join=(base,name)=>base==='/'?'/'+name:base+'/'+name;
+ function close(){seq++;box.hidden=true;if(!form.hidden)opener.focus()}
+ function syncShortcut(){const raw=((state&&state.pi&&state.pi.folder_shortcut)||'').trim();shortcut.hidden=!raw;if(raw){const parts=raw.replace(/\/+$/,'').split('/');shortcut.textContent=parts[parts.length-1]||raw;shortcut.title=raw;shortcut.dataset.path=raw}}
+ async function load(path){
+  const n=++seq;
+  newBtn.disabled=true;newRow.hidden=true;
+  choose.disabled=true;up.disabled=true;list.textContent='';crumbs.textContent='';msg.textContent='Loading folders…';
+  current=null;syncShortcut();
+  try{
+   const r=await fetch('/api/pi/folder/browse'+(path?'?path='+encodeURIComponent(path):''),{cache:'no-store'});
+   const d=await r.json();
+   if(n!==seq)return;
+   msg.textContent=d.error||'';
+   if(!d.path)return;
+   current=d;
+   const crumb=(label,target)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>load(target);crumbs.appendChild(b)};
+   crumb('/','/');
+   let acc='/';
+   d.path.split('/').filter(Boolean).forEach(part=>{
+    acc=join(acc,part);
+    if(crumbs.childNodes.length>1){const sep=document.createElement('span');sep.textContent='/';crumbs.appendChild(sep)}
+    crumb(part,acc);
+   });
+   up.disabled=!d.parent;
+   const dirs=Array.isArray(d.dirs)?d.dirs:[];
+   dirs.forEach(name=>{const b=document.createElement('button');b.type='button';b.textContent=name;b.onclick=()=>load(join(d.path,name));list.appendChild(b)});
+   if(!dirs.length&&!d.error){const e=document.createElement('div');e.className='fb-empty';e.textContent='No subfolders.';list.appendChild(e)}
+   choose.disabled=!r.ok||!!d.error;
+   newBtn.disabled=choose.disabled;
+  }catch(e){if(n===seq)msg.textContent='Folders could not be loaded.';}
+ }
+ opener.addEventListener('click',()=>{
+  box.hidden=false;
+  const typed=input.value.trim();
+  load(typed.startsWith('/')||typed==='~'||typed.startsWith('~/')?typed:'');
+  $('fb-close').focus({preventScroll:true});
+ });
+ up.addEventListener('click',()=>{if(current&&current.parent)load(current.parent)});
+ box.querySelector('[data-fb="home"]').addEventListener('click',()=>load('~'));
+ box.querySelector('[data-fb="desktop"]').addEventListener('click',()=>load('~/Desktop'));
+ shortcut.addEventListener('click',()=>{if(shortcut.dataset.path)load(shortcut.dataset.path)});
+ newBtn.addEventListener('click',()=>{
+  if(!current||newBtn.disabled)return;
+  newRow.hidden=false;newName.value='';msg.textContent='';newName.focus();
+ });
+ $('fb-new-cancel').addEventListener('click',()=>{newRow.hidden=true;msg.textContent=''});
+ async function createFolder(){
+  if(creating||!current||current.error||newRow.hidden)return;
+  const name=newName.value.trim();
+  if(!name){msg.textContent='Please enter a name for the new folder.';newName.focus();return}
+  if(name.includes('/')||name.includes('\\')||name==='.'||name==='..'){msg.textContent='The folder name must not contain a slash, and it must not be . or ...';return}
+  const parent=current.path,n=seq;
+  creating=true;newCreate.disabled=true;msg.textContent='';
+  try{
+   const r=await piPost('/api/pi/folder/create',{path:parent,name:name});
+   let d={};try{d=await r.json()}catch(e){}
+   if(n!==seq||box.hidden)return;
+   if(r.status!==200||!d.path){msg.textContent=d.error||'The new folder could not be created.';return}
+   await load(d.path);
+  }catch(e){if(n===seq&&!box.hidden)msg.textContent='The new folder could not be created: no connection to PiBot.';}
+  finally{creating=false;newCreate.disabled=false;}
+ }
+ newCreate.addEventListener('click',createFolder);
+ newName.addEventListener('keydown',e=>{
+  if(e.key==='Enter'){e.preventDefault();e.stopPropagation();createFolder()}
+  else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();newRow.hidden=true;msg.textContent=''}
+ });
+ $('fb-close').addEventListener('click',close);
+ choose.addEventListener('click',()=>{
+  if(!current||choose.disabled)return;
+  input.value=current.path;
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+  $('project-msg').textContent='';
+  close();
+ });
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!box.hidden){e.preventDefault();close()}});
+ new MutationObserver(()=>{if(form.hidden&&!box.hidden){seq++;box.hidden=true}}).observe(form,{attributes:true,attributeFilter:['hidden']});
+})();
 </script>
 </body>
 </html>
