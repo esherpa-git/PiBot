@@ -2,8 +2,19 @@
 
 PiBot is a small, local web UI for the [Pi coding agent](https://github.com/earendil-works/pi). It runs on macOS and Linux, uses only the Python 3 standard library, and talks to Pi on your machine.
 
+- [Features](#features)
+- [Use PiBot from scripts and AI agents (CLI)](#use-pibot-from-scripts-and-ai-agents-cli)
+- [Prerequisites](#prerequisites)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Security](#security)
+- [ToDos](#todos)
+- [Tests](#tests)
+- [License](#license)
+
 ## Features
 
+- **CLI for scripts and AI agents:** drive PiBot from the terminal or from cloud agents such as Grok Bot. Sensitive work stays with the local model; the agent only reads the final result. See [docs/CLI.md](docs/CLI.md).
 - **Projects:** add a local folder, switch between projects, rename them, or remove them from the list without deleting files.
 - **Threads:** create, open, rename, resume, and delete Pi sessions per project. The chat shows streaming activity, a large response area, context usage, and a compaction badge. A finished job marks its thread unread until you open it.
 - **Remember & Compact:** ask Pi to update the project's `AGENTS.md`, then compact long tool output in the thread file.
@@ -17,6 +28,18 @@ PiBot is a small, local web UI for the [Pi coding agent](https://github.com/eare
 - **Images:** pictures over 1,000,000 pixels are downscaled on a temporary copy before Pi sees them (`sips` on macOS). If `sips` is missing or fails, the original is used. Before an image job, PiBot asks the provider whether the model accepts images and, if it does, adds `image` to that model in `~/.pi/agent/models.json`.
 - **Errors:** if the last assistant message of a run reports an error, the chat shows it, including after you reopen the thread, and the job counts as failed.
 - **Mobile-friendly layout** with independent scrolling on small screens.
+
+## Use PiBot from scripts and AI agents (CLI)
+
+`pibot-cli.py` talks to a running PiBot over its HTTP API, so a script or a cloud agent can start a local job and read only the final answer. PiBot must already be running.
+
+```sh
+./pibot-cli.py status
+./pibot-cli.py job "Review the open notes" --project Notes --new --wait
+./pibot-cli.py result <thread>
+```
+
+For another machine, including Tailscale, set `PIBOT_URL` (for example `http://100.64.0.12:8760`). Full command list, exit codes, and the checklist for agents: [docs/CLI.md](docs/CLI.md), including [Using PiBot from Grok Bot or other AI agents](docs/CLI.md#using-pibot-from-grok-bot-or-other-ai-agents).
 
 ## Prerequisites
 
