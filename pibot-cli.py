@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command-line client for a running PiToresk server. Python standard library only."""
+"""Command-line client for a running PiTore server. Python standard library only."""
 from __future__ import annotations
 
 import argparse
@@ -70,7 +70,7 @@ def api(path, data=None):
         busy = exc.code == 409 and any(token in message.lower() for token in ("working", "busy", "queued"))
         raise Fail(message, 3 if busy else 1)
     except (urllib.error.URLError, OSError) as exc:
-        raise Fail("PiToresk is not reachable (%s)." % exc)
+        raise Fail("PiTore is not reachable (%s)." % exc)
 
 
 def state():
@@ -96,7 +96,7 @@ def busy(snapshot):
 
 def require_idle(snapshot):
     if busy(snapshot):
-        raise Fail("PiToresk is busy.", 3)
+        raise Fail("PiTore is busy.", 3)
 
 
 def project(snapshot, value=None):
@@ -342,7 +342,7 @@ def cmd_job(args):
     pi = snapshot.get("pi") or {}
     is_busy = busy(snapshot)
     if is_busy and not args.queue:
-        raise Fail("PiToresk is busy. Use --queue to enqueue the job.", 3)
+        raise Fail("PiTore is busy. Use --queue to enqueue the job.", 3)
     session = pi.get("session") or {}
     thread = None
     if args.thread:
@@ -370,7 +370,7 @@ def cmd_job(args):
         body["images"] = images
     data = api("/api/pi", body)
     if data.get("queued") and not args.queue:
-        raise Fail("PiToresk became busy; the server queued the job (%s)." % data.get("qid"), 3)
+        raise Fail("PiTore became busy; the server queued the job (%s)." % data.get("qid"), 3)
     if args.wait or args.timeout is not None:
         return wait_job(data, prompt, folder["key"], args.timeout if args.timeout is not None else 600, args.full)
     if data.get("queued"):
@@ -505,7 +505,7 @@ def positive(value):
 def build_parser():
     common = Parser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print JSON")
-    parser = Parser(description="Control a running PiToresk over its HTTP API.", parents=[common])
+    parser = Parser(description="Control a running PiTore over its HTTP API.", parents=[common])
     sub = parser.add_subparsers(dest="cmd", parser_class=Parser)
     sub.required = True
 
@@ -530,7 +530,7 @@ def build_parser():
     item = add("thread-new", cmd_thread_new, "Create and open a thread")
     project_flag(item)
     item.add_argument("--title", help="Thread title")
-    item = add("thread-open", cmd_thread_open, "Open a thread in PiToresk and mark it read")
+    item = add("thread-open", cmd_thread_open, "Open a thread in PiTore and mark it read")
     item.add_argument("id")
     item = add("thread-rename", cmd_thread_rename, "Rename a thread")
     item.add_argument("id")
@@ -542,7 +542,7 @@ def build_parser():
     group = item.add_mutually_exclusive_group()
     group.add_argument("--thread", metavar="ID", help="Continue an existing thread")
     group.add_argument("--new", action="store_true", help="Start a new thread")
-    item.add_argument("--thinking", choices=["on", "off"], help="Change the global PiToresk thinking setting")
+    item.add_argument("--thinking", choices=["on", "off"], help="Change the global PiTore thinking setting")
     item.add_argument("--image", action="append", metavar="FILE", help="Attach an image (up to 4 times)")
     item.add_argument("--write", action="store_true", help="Allow Pi to change files (default: read only)")
     item.add_argument("--wait", action="store_true", help="Wait for the job and print only the final answer")

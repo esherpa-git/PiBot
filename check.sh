@@ -1,5 +1,5 @@
 #!/bin/sh
-# Check Python, the Pi CLI, model endpoints, and the PiToresk port.
+# Check Python, the Pi CLI, model endpoints, and the PiTore port.
 cd "$(dirname "$0")" || exit 1
 PYTHON="$(command -v python3 || command -v python)"
 if [ -z "$PYTHON" ]; then
