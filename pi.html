@@ -6,11 +6,11 @@
 <meta name="color-scheme" content="dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<meta name="apple-mobile-web-app-title" content="PiToresk">
+<meta name="apple-mobile-web-app-title" content="PiTore">
 <link rel="apple-touch-icon" href="/pi-icon-180.png">
 <link rel="icon" type="image/png" href="/pi-icon-180.png">
 <link rel="manifest" href="/manifest.webmanifest">
-<title>PiToresk</title>
+<title>PiTore</title>
 <style>
 :root{--bg:#07100f;--panel:#0d1917;--panel2:#111f1c;--line:#20332e;--text:#eef8f3;--muted:#8ca59b;--green:#55f2ad;--cyan:#5cd9e8;--amber:#ffc766;--red:#ff7279}
 *{box-sizing:border-box}
@@ -177,13 +177,13 @@ details.tools pre{margin:0;padding:6px 12px 10px;white-space:pre-wrap;word-break
 </head>
 <body>
 <header class="top">
-  <h1>PiToresk</h1>
+  <h1>PiTore</h1>
   <button type="button" class="secondary side-toggle" id="side-toggle">Threads</button>
   <span class="tag" id="pi-status"><i class="dot" id="pi-dot"></i><span id="pi-status-text">–</span></span>
   <span class="model-status" id="model-status"></span>
   <div class="right">
     <button type="button" class="secondary sound-toggle" id="sound-toggle" title="Completion chime on/off">🔔</button>
-    <button type="button" class="secondary" id="pibot-restart" title="Restart the PiToresk server">Restart PiToresk</button>
+    <button type="button" class="secondary" id="pibot-restart" title="Restart the PiTore server">Restart PiTore</button>
     <span class="pibot-restart-msg" id="pibot-restart-msg" role="status" aria-live="polite"></span>
   </div>
 </header>
@@ -358,13 +358,13 @@ function renderProjectInfo(folders,dash){const box=$('project-info');box.hidden=
 function projectRenameClose(){$('project-rename-form').hidden=true;$('project-action-msg').textContent=''}
 async function projectRenameSave(){const title=$('project-new-title').value.trim();if(!title){$('project-action-msg').textContent='Please enter a title.';return}
  try{const r=await piPost('/api/pi/folder/rename',{key:ui.project,title:title});let d={};try{d=await r.json()}catch{}
-  if(r.status!==200){$('project-action-msg').textContent=d.error||'The title was not saved.';return}}catch(e){$('project-action-msg').textContent='No connection to PiToresk.';return}
+  if(r.status!==200){$('project-action-msg').textContent=d.error||'The title was not saved.';return}}catch(e){$('project-action-msg').textContent='No connection to PiTore.';return}
  projectRenameClose();await refresh();$('folders').dataset.sig='';renderFolders((state&&state.pi)||{});renderThreads(true)}
 async function projectDelete(){if(!ui.project)return;const f=(((state&&state.pi)||{}).folders||[]).find(x=>x.key===ui.project)||{};
  if(!confirm('Remove project “'+(f.label||'')+'” from the list? Only the list entry is removed. The folder and threads stay on disk.'))return;
  try{const r=await piPost('/api/pi/folder/delete',{key:ui.project});let d={};try{d=await r.json()}catch{}
   if(r.status!==200){$('project-action-msg').textContent=d.error||'The project was not removed.';return}
-  ui.project=null;projectRenameClose();thrMsg(d.message||'')}catch(e){$('project-action-msg').textContent='No connection to PiToresk.';return}
+  ui.project=null;projectRenameClose();thrMsg(d.message||'')}catch(e){$('project-action-msg').textContent='No connection to PiTore.';return}
  await refresh();$('folders').dataset.sig='';renderFolders((state&&state.pi)||{});renderThreads(true)}
 function renderFolders(p){const box=$('folders');const folders=p.folders||[];
  if(ui.project&&!folders.some(f=>f.key===ui.project))ui.project=null;
@@ -404,7 +404,7 @@ function renderThreads(force){const list=$('threads');const p=(state&&state.pi)|
   list.appendChild(row)});
  list.scrollTop=top}
 
-async function thrOpen(id){if(runningNow())return;thrMsg('');try{const r=await piPost('/api/pi/thread/open',{id:id});let d={};try{d=await r.json()}catch{}if(r.status!==200){thrMsg(d.error||'The thread could not be opened.');return}ui.history=d;ui.historyId=id;ui.folder=d.folder||ui.folder;if(d.folder)ui.project=d.folder;ui.folderTouched=false}catch(e){thrMsg('No connection to PiToresk.')}
+async function thrOpen(id){if(runningNow())return;thrMsg('');try{const r=await piPost('/api/pi/thread/open',{id:id});let d={};try{d=await r.json()}catch{}if(r.status!==200){thrMsg(d.error||'The thread could not be opened.');return}ui.history=d;ui.historyId=id;ui.folder=d.folder||ui.folder;if(d.folder)ui.project=d.folder;ui.folderTouched=false}catch(e){thrMsg('No connection to PiTore.')}
  try{const r=await fetch('/api/state');if(r.ok)render(await r.json())}catch{}renderThreads(true);renderChat();scrollDown(true)}
 async function restoreSession(id){ui.restoring=true;try{const r=await piPost('/api/pi/thread/open',{id:id});let d={};try{d=await r.json()}catch{}if(r.status===200){ui.history=d;ui.historyId=id;ui.folder=d.folder||ui.folder;if(d.folder)ui.project=d.folder;ui.folderTouched=false;renderFolders((state&&state.pi)||{});renderThreads(true);renderChat();scrollDown(true)}}catch(e){}ui.restoring=false}
 async function reloadHistory(id){if(!id||ui.historyLoading)return;ui.historyLoading=true;try{const r=await piPost('/api/pi/thread/history',{id:id});let d={};try{d=await r.json()}catch{}if(r.status===200){ui.history=d;ui.historyId=id;if(d.folder){ui.folder=d.folder;ui.project=d.folder}renderChat();scrollDown(true)}}catch(e){}ui.historyLoading=false}
@@ -432,7 +432,7 @@ function routineForm(r){const f=$('routine-form');if(!f.hidden&&(!r||f.dataset.k
  const tag=$('routine-weekday');tag.hidden=(r?r.schedule:'daily')!=='weekly';tag.value=String(r?(r.weekday||0):0);
  $('routine-msg').textContent='';setTimeout(()=>$('routine-label').focus(),0)}
 $('routine-schedule').onchange=()=>{$('routine-weekday').hidden=$('routine-schedule').value!=='weekly'};
-async function routineAct(action,key){let msg='';try{const r=await piPost('/api/pi/routines',{action:action,key:key});let d={};try{d=await r.json()}catch{}if(!(r.ok||r.status===200||r.status===202))msg=d.error||'The routine could not be updated.'}catch(e){msg='No connection to PiToresk.'}
+async function routineAct(action,key){let msg='';try{const r=await piPost('/api/pi/routines',{action:action,key:key});let d={};try{d=await r.json()}catch{}if(!(r.ok||r.status===200||r.status===202))msg=d.error||'The routine could not be updated.'}catch(e){msg='No connection to PiTore.'}
  if(msg)thrMsg(msg);await refresh();renderRoutines((state&&state.pi)||{})}
 function renderRoutines(p){const box=$('routines');const rs=(p.routines||[]).filter(r=>r.folder===ui.folder);const running=runningNow();
  const sig=JSON.stringify([rs,ui.folder,running,p.routines_error,Math.floor(Date.now()/60000)]);if(box.dataset.sig===sig)return;box.dataset.sig=sig;box.textContent='';
@@ -455,7 +455,7 @@ $('new-routine').onclick=()=>{if(runningNow()||!ui.project)return;routineForm(nu
 $('routine-cancel').onclick=routineFormClose;
 $('routine-save').onclick=async()=>{const key=$('routine-form').dataset.key;const list=((state&&state.pi)||{}).routines||[];const ob=key?list.find(x=>x.key===key):null;
  const routine={key:key||null,label:$('routine-label').value,prompt:$('routine-prompt').value,schedule:$('routine-schedule').value,time:$('routine-time').value,weekday:Number($('routine-weekday').value),folder:ui.routineProject||ui.folder,active:ob?!!ob.active:true,allow_write:$('routine-write').checked};
- let msg='';try{const r=await piPost('/api/pi/routines',{action:'save',routine:routine});let d={};try{d=await r.json()}catch{}if(r.status!==200)msg=d.error||'The routine was not saved.'}catch(e){msg='No connection to PiToresk.'}
+ let msg='';try{const r=await piPost('/api/pi/routines',{action:'save',routine:routine});let d={};try{d=await r.json()}catch{}if(r.status!==200)msg=d.error||'The routine was not saved.'}catch(e){msg='No connection to PiTore.'}
  if(msg){$('routine-msg').textContent=msg;return}
  routineFormClose();routinesUi.open=true;routinesApplyOpen();await refresh();renderRoutines((state&&state.pi)||{})};
 const todosUi={open:false};
@@ -463,7 +463,7 @@ function todosApplyOpen(){$('todos').hidden=$('todos-toggle').hidden||!todosUi.o
 $('todos-toggle').onclick=()=>{todosUi.open=!todosUi.open;todosApplyOpen()};
 try{todosUi.open=localStorage.getItem('pibot-todos-open')==='1'}catch(e){}
 function threadTitle(id){const t=(ui.threads||[]).find(x=>x&&x.id===id);return t?String(t.title||''):''}
-async function todoAct(action,key){let msg='';let queued=false;try{const r=await piPost('/api/pi/todos',{action:action,key:key,write:!!$('pi-write').checked});let d={};try{d=await r.json()}catch{}if(r.status===202&&d.queued)queued=true;else if(!(r.ok||r.status===200||r.status===202))msg=d.error||'The ToDo could not be updated.'}catch(e){msg='No connection to PiToresk.'}
+async function todoAct(action,key){let msg='';let queued=false;try{const r=await piPost('/api/pi/todos',{action:action,key:key,write:!!$('pi-write').checked});let d={};try{d=await r.json()}catch{}if(r.status===202&&d.queued)queued=true;else if(!(r.ok||r.status===200||r.status===202))msg=d.error||'The ToDo could not be updated.'}catch(e){msg='No connection to PiTore.'}
  if(msg)thrMsg(msg);else thrMsg(queued?'ToDo queued. It will start when Pi is free.':'');
  await refresh();renderToDos((state&&state.pi)||{})}
 function todoDueDefault(){const n=new Date();const d=new Date(n);d.setHours(22,0,0,0);if(d<=n)d.setDate(d.getDate()+1);return {date:d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'),time:'22:00'}}
@@ -513,21 +513,21 @@ function renderToDos(p,force){const box=$('todos');if(!box)return;const ts=(p.to
    const cancelBtn=document.createElement('button');cancelBtn.type='button';cancelBtn.className='secondary';cancelBtn.textContent='Cancel';cancelBtn.onclick=()=>{ui.todoRunId=null;renderToDos(p,true)};btns.appendChild(cancelBtn);
    f.appendChild(btns);row.appendChild(f);setTimeout(()=>f.scrollIntoView({block:'nearest'}),0)}
   box.appendChild(row)})}
-async function todoPlan(key,iso){let msg='';try{const r=await piPost('/api/pi/todos',{action:'plan',key:key,due:iso||'',allow_write:!!$('pi-write').checked});let d={};try{d=await r.json()}catch{}if(!(r.ok&&d.ok))msg=d.error||'The time was not saved.'}catch(e){msg='No connection to PiToresk.'}
+async function todoPlan(key,iso){let msg='';try{const r=await piPost('/api/pi/todos',{action:'plan',key:key,due:iso||'',allow_write:!!$('pi-write').checked});let d={};try{d=await r.json()}catch{}if(!(r.ok&&d.ok))msg=d.error||'The time was not saved.'}catch(e){msg='No connection to PiTore.'}
  if(msg){thrMsg(msg);return}thrMsg(iso?'ToDo scheduled for '+todoDueFmt(iso)+'.':'Scheduled time removed.');ui.todoRunId=null;delete ui.todoPlanDraft[key];await refresh();renderToDos((state&&state.pi)||{},true)}
 async function todoRename(key,title){title=String(title||'').trim();if(!title){thrMsg('The title must not be empty.');return}
- let msg='';try{const r=await piPost('/api/pi/todos',{action:'rename',key:key,title:title});let d={};try{d=await r.json()}catch{}if(!(r.ok&&d.ok))msg=d.error||'The title was not saved.'}catch(e){msg='No connection to PiToresk.'}
+ let msg='';try{const r=await piPost('/api/pi/todos',{action:'rename',key:key,title:title});let d={};try{d=await r.json()}catch{}if(!(r.ok&&d.ok))msg=d.error||'The title was not saved.'}catch(e){msg='No connection to PiTore.'}
  if(msg){thrMsg(msg);return}thrMsg('');ui.renameTodoId=null;await refresh();renderToDos((state&&state.pi)||{},true)}
 $('todo-add').onclick=async()=>{
  if(runningNow()){thrMsg('Pi is working. Create the ToDo after the current job finishes.');return}
  const p=(state&&state.pi)||{};
  if(!p.session){thrMsg('Open a thread first. The ToDo is created from that thread’s chat.');return}
- let msg='';try{const r=await piPost('/api/pi/todos',{action:'create'});let d={};try{d=await r.json()}catch{}if(r.status!==200&&r.status!==202)msg=d.error||'The ToDo could not be created.'}catch(e){msg='No connection to PiToresk.'}
+ let msg='';try{const r=await piPost('/api/pi/todos',{action:'create'});let d={};try{d=await r.json()}catch{}if(r.status!==200&&r.status!==202)msg=d.error||'The ToDo could not be created.'}catch(e){msg='No connection to PiTore.'}
  if(msg){thrMsg(msg);return}
  thrMsg('Pi is reading the chat and creating the ToDo…');
  todosUi.open=true;todosApplyOpen();await refresh()};
-async function thrRename(id,title){try{const r=await piPost('/api/pi/thread/rename',{id:id,title:title});let d={};try{d=await r.json()}catch{}if(r.status!==200){thrMsg(d.error||'The title was not saved.');return}thrMsg('')}catch(e){thrMsg('No connection to PiToresk.')}ui.renameId=null;await thrLoad()}
-async function thrDelete(t){if(runningNow())return;if(!confirm('Delete thread “'+t.title+'”? This cannot be undone.'))return;try{const r=await piPost('/api/pi/thread/delete',{id:t.id});let d={};try{d=await r.json()}catch{}if(r.status!==200){thrMsg(d.error||'The thread was not deleted.');return}thrMsg('')}catch(e){thrMsg('No connection to PiToresk.')}if(ui.historyId===t.id){ui.history=null;ui.historyId=null}await thrLoad();renderChat()}
+async function thrRename(id,title){try{const r=await piPost('/api/pi/thread/rename',{id:id,title:title});let d={};try{d=await r.json()}catch{}if(r.status!==200){thrMsg(d.error||'The title was not saved.');return}thrMsg('')}catch(e){thrMsg('No connection to PiTore.')}ui.renameId=null;await thrLoad()}
+async function thrDelete(t){if(runningNow())return;if(!confirm('Delete thread “'+t.title+'”? This cannot be undone.'))return;try{const r=await piPost('/api/pi/thread/delete',{id:t.id});let d={};try{d=await r.json()}catch{}if(r.status!==200){thrMsg(d.error||'The thread was not deleted.');return}thrMsg('')}catch(e){thrMsg('No connection to PiTore.')}if(ui.historyId===t.id){ui.history=null;ui.historyId=null}await thrLoad();renderChat()}
 function thrMsg(t){$('thread-msg').textContent=t||''}
 
 function chatTime(ts){if(!ts)return '';const d=new Date(ts*1000),n=new Date();const hm=d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});const same=d.getFullYear()===n.getFullYear()&&d.getMonth()===n.getMonth()&&d.getDate()===n.getDate();return same?hm:d.toLocaleDateString(undefined,{day:'2-digit',month:'2-digit'})+' '+hm}
@@ -608,10 +608,10 @@ async function piSend(){sndUnlock();if(ui.sending)return;if(!ui.project){thrMsg(
  const body={prompt:prompt,folder:folder,write:write};if(ui.attaches.length)body.images=ui.attaches.map(a=>({data:a.b64,mimeType:a.mime}));
  ui.sending=true;$('send').disabled=true;let msg='';
  ui.pendingPrompt={text:prompt,ts:Date.now()/1000,session:((state&&state.pi&&state.pi.session)||{}).id||null,images:ui.attaches.map(a=>a.url)};renderChat();
- try{const r=await piPost('/api/pi',body);let d={};try{d=await r.json()}catch{}if(r.status!==202)msg=d.error||'The prompt was not started.';else if($('prompt').value===raw){$('prompt').value='';ui.attaches=[];attachRender()}}catch(e){msg='No connection to PiToresk.'}
+ try{const r=await piPost('/api/pi',body);let d={};try{d=await r.json()}catch{}if(r.status!==202)msg=d.error||'The prompt was not started.';else if($('prompt').value===raw){$('prompt').value='';ui.attaches=[];attachRender()}}catch(e){msg='No connection to PiTore.'}
  ui.sending=false;if(msg){thrMsg(msg);ui.pendingPrompt=null}await refresh();scrollDown(true)}
 async function remember(){sndUnlock();if(runningNow()||!$('pi-write').checked)return;ui.sending=true;renderThreads(true);let msg='';
- try{const r=await piPost('/api/pi/remember',{write:true});let d={};try{d=await r.json()}catch{}if(r.status!==202)msg=d.error||'Remember & Compact was not started.'}catch(e){msg='No connection to PiToresk.'}
+ try{const r=await piPost('/api/pi/remember',{write:true});let d={};try{d=await r.json()}catch{}if(r.status!==202)msg=d.error||'Remember & Compact was not started.'}catch(e){msg='No connection to PiTore.'}
  ui.sending=false;if(msg)thrMsg(msg);await refresh()}
 $('send').onclick=piSend;
 const enterKeys=()=>{try{const k=JSON.parse(localStorage.getItem('pibot-enter-keys')||'{}');return{enter:!!k.enter,shift:!!k.shift}}catch(e){return{enter:false,shift:false}}};
@@ -629,7 +629,7 @@ async function threadCreate(){if(runningNow()||!ui.project)return;const name=$('
  try{const r=await piPost('/api/pi/new',{title:name,folder:ui.project});let d={};try{d=await r.json()}catch{}
   if(r.status!==200){msg=d.error||'The thread was not created.'}
   else if(d.id){ui.history={items:[]};ui.historyId=d.id}
- }catch(e){msg='No connection to PiToresk.'}
+ }catch(e){msg='No connection to PiTore.'}
  if(msg){$('thread-form-msg').textContent=msg;return}
  threadFormClose();ui.folder=ui.project;ui.folderTouched=true;
  await thrLoad();await refresh();renderThreads(true);renderChat();$('prompt').focus()}
@@ -648,7 +648,7 @@ async function projectSave(){const title=$('project-title').value.trim(),path=$(
   if(r.status!==200){$('project-msg').textContent=d.error||'The project was not saved.';return}
   $('project-form').hidden=true;$('project-title').value='';$('project-path').value='';thrMsg(d.message||'');
   if(d.key){ui.project=d.key;ui.folder=d.key;ui.folderTouched=true}
- }catch(e){$('project-msg').textContent='No connection to PiToresk.'}
+ }catch(e){$('project-msg').textContent='No connection to PiTore.'}
  await refresh();$('folders').dataset.sig='';renderFolders((state&&state.pi)||{});renderThreads(true)}
 $('project-save').onclick=projectSave;
 $('project-path').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();projectSave()}};
@@ -662,16 +662,16 @@ document.addEventListener('pointerdown',sndUnlock,{once:true});document.addEvent
 refresh();thrLoad();refreshCheck();setInterval(refreshCheck,20000);
 
 const pibotRestart={busy:false};
-function pibotRestartSync(){const b=$('pibot-restart');if(!b)return;const busyPi=runningNow();b.disabled=pibotRestart.busy||busyPi;b.title=busyPi?'Pi is working — restart after the current job finishes.':'Restart the PiToresk server'}
+function pibotRestartSync(){const b=$('pibot-restart');if(!b)return;const busyPi=runningNow();b.disabled=pibotRestart.busy||busyPi;b.title=busyPi?'Pi is working — restart after the current job finishes.':'Restart the PiTore server'}
 function pibotRestartMsg(msg,cls){const out=$('pibot-restart-msg');if(!out)return;out.textContent=msg;out.classList.remove('ok','error');if(cls)out.classList.add(cls)}
 async function pibotRestartClick(){const b=$('pibot-restart');if(!b||pibotRestart.busy)return;
 if(runningNow()){pibotRestartMsg('Pi is working — restart after the current job finishes.','error');pibotRestartSync();return}
-pibotRestart.busy=true;b.disabled=true;pibotRestartMsg('Restarting PiToresk…');
+pibotRestart.busy=true;b.disabled=true;pibotRestartMsg('Restarting PiTore…');
 let rejected=false;try{const r=await piPost('/api/pibot/restart',{});let d={};try{d=await r.json()}catch(e){}
 if(r.status!==202){rejected=true;pibotRestartMsg(d.error||'Restart was not started.','error')}}catch(e){}
 if(rejected){pibotRestart.busy=false;pibotRestartSync();return}
 const began=Date.now();let sawDown=false,finished=false;
-const overall=setTimeout(()=>{if(finished)return;finished=true;pibotRestart.busy=false;pibotRestartMsg('PiToresk is still not responding after 60 seconds. Please reload the page manually.','error');pibotRestartSync()},60000);
+const overall=setTimeout(()=>{if(finished)return;finished=true;pibotRestart.busy=false;pibotRestartMsg('PiTore is still not responding after 60 seconds. Please reload the page manually.','error');pibotRestartSync()},60000);
 const poll=async()=>{if(finished)return;let ok=false;
 const ctrl=typeof AbortController!=='undefined'?new AbortController():null;
 const abort=ctrl?setTimeout(()=>ctrl.abort(),2000):null;
@@ -679,7 +679,7 @@ try{const r=await fetch('/manifest.webmanifest',{cache:'no-store',signal:ctrl?ct
 if(abort)clearTimeout(abort);
 if(finished)return;
 if(!ok)sawDown=true;
-if(ok&&(sawDown||Date.now()-began>=1500)){finished=true;clearTimeout(overall);pibotRestartMsg('PiToresk restarted. Reloading the page…','ok');location.reload();return}
+if(ok&&(sawDown||Date.now()-began>=1500)){finished=true;clearTimeout(overall);pibotRestartMsg('PiTore restarted. Reloading the page…','ok');location.reload();return}
 setTimeout(poll,1000)};
 setTimeout(poll,1000)}
 if($('pibot-restart')){$('pibot-restart').onclick=pibotRestartClick;pibotRestartSync()}
@@ -923,7 +923,7 @@ $('history').addEventListener('click',e=>{
    if(n!==seq||box.hidden)return;
    if(r.status!==200||!d.path){msg.textContent=d.error||'The new folder could not be created.';return}
    await load(d.path);
-  }catch(e){if(n===seq&&!box.hidden)msg.textContent='The new folder could not be created: no connection to PiToresk.';}
+  }catch(e){if(n===seq&&!box.hidden)msg.textContent='The new folder could not be created: no connection to PiTore.';}
   finally{creating=false;newCreate.disabled=false;}
  }
  newCreate.addEventListener('click',createFolder);
